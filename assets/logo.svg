@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#142238"/>
+      <stop offset="100%" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="platter" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#22c55e"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Tło -->
+  <rect x="6" y="6" width="116" height="116" rx="24" fill="url(#bg)" stroke="#2b3d5c" stroke-width="3"/>
+
+  <!-- Talerz dysku na dole -->
+  <ellipse cx="64" cy="92" rx="42" ry="14" fill="#17243b" stroke="url(#platter)" stroke-width="3"/>
+  <ellipse cx="64" cy="92" rx="24" ry="8" fill="none" stroke="#334155" stroke-width="2"/>
+  <circle cx="64" cy="92" r="5" fill="#38bdf8"/>
+
+  <!-- Ramię głowicy / sonda -->
+  <path d="M 96 76 L 78 90" stroke="#94a3b8" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="78" cy="90" r="3.5" fill="#22c55e"/>
+
+  <!-- Kot inspekcyjny -->
+  <!-- Uszy -->
+  <polygon points="38,44 33,20 52,34" fill="#f59e0b" stroke="#fde68a" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="90,44 95,20 76,34" fill="#f59e0b" stroke="#fde68a" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="40,41 37,26 49,35" fill="#fb7185"/>
+  <polygon points="88,41 91,26 79,35" fill="#fb7185"/>
+
+  <!-- Głowa -->
+  <ellipse cx="64" cy="54" rx="28" ry="23" fill="#fbbf24" stroke="#fef3c7" stroke-width="2"/>
+
+  <!-- Oczy (jedno czujne, drugie przymrużone jak przy szukaniu bad sectora) -->
+  <circle cx="53" cy="52" r="5.5" fill="#0f172a"/>
+  <circle cx="51.3" cy="50.3" r="1.8" fill="#ffffff"/>
+  <path d="M 70 52 Q 76 48 82 52" fill="none" stroke="#0f172a" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Nosek i pyszczek -->
+  <polygon points="64,57 60,61 68,61" fill="#fb7185"/>
+  <path d="M 64 61 Q 59 66 55 63 M 64 61 Q 69 66 73 63" fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+
+  <!-- Wąsiki -->
+  <path d="M 35 56 L 22 53 M 35 61 L 21 63 M 93 56 L 106 53 M 93 61 L 107 63" stroke="#fef3c7" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Łapka oparta na brzegu talerza -->
+  <ellipse cx="44" cy="79" rx="7" ry="5" fill="#fbbf24" stroke="#fef3c7" stroke-width="1.8"/>
+</svg>
