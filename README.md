@@ -14,6 +14,23 @@ Narzędzie diagnostyczne do skanowania powierzchni dysków (**NVMe**, **SSD SATA
 - **Siatka sektorów**: podgląd bloków na żywo, płynne autoprzejawianie bez zatrzymywania skanu, inspektor wybranego bloku i odkliknięcie wyboru.
 - **Okno „O programie”**: zawiera logo, opis, informację o licencji oraz dane kontaktowe i repozytorium.
 
+## Zakres funkcjonalny i bezpieczeństwo
+
+**Aktualna wersja 1.0.2 obsługuje wyłącznie operacje odczytu.**
+
+Program umożliwia diagnostykę dysków, odczyt danych S.M.A.R.T., skanowanie powierzchni oraz analizę parametrów odczytu. Nie wykonuje operacji modyfikujących zawartość nośników.
+
+W kolejnych wersjach planowane jest stopniowe rozszerzanie funkcjonalności o operacje serwisowe, między innymi:
+
+- zapis danych na nośnikach,
+- zerowanie dysków,
+- testy zapisu i odczytu,
+- dodatkowe operacje diagnostyczne i serwisowe.
+
+Operacje ingerujące w zawartość dysku będą wprowadzane stopniowo, z odpowiednimi zabezpieczeniami i wyraźnym potwierdzeniem użytkownika.
+
+**Priorytetem projektu jest bezpieczeństwo danych oraz świadoma kontrola nad wykonywanymi operacjami.**
+
 ## Kontakt i projekt
 - **GitHub**: [sand-clown](https://github.com/sand-clown)
 - **E-mail**: `sand-clown@niebieskiekran.pl`
@@ -73,6 +90,23 @@ The application is written in Python using PySide6 and supports both Polish and 
 - **Anomaly analysis** — local analysis of read measurements.
 - **Sector grid** — live visualization of scanned blocks, automatic scrolling and selected block inspection.
 - **PL / EN interface** — Polish and English language support.
+
+### Functional scope and safety
+
+**Version 1.0.2 currently supports read-only operations.**
+
+The application provides disk diagnostics, S.M.A.R.T. data reading, surface scanning and read performance analysis. It does not modify the contents of storage devices.
+
+Future versions are planned to gradually introduce additional service operations, including:
+
+- writing data to storage devices,
+- disk zero-filling,
+- write and read testing,
+- additional diagnostic and maintenance operations.
+
+Operations that modify disk contents will be introduced gradually, with appropriate safeguards and explicit user confirmation.
+
+**Data safety and user control over all operations are key project priorities.**
 
 ### Installation
 
