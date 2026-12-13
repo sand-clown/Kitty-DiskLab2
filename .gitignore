@@ -6,3 +6,12 @@ __pycache__/
 dist/
 build/
 baselines/*.json
+
+# Artefakty diagnostyczne, środowisko i budowanie paczek
+reports/
+baselines/
+.venv/
+__pycache__/
+*.py[cod]
+pkg-build/
+*.deb

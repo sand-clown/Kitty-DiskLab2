@@ -37,6 +37,7 @@ class MainWindow(QMainWindow):
         on_stop_scan: Callable[[], None] | None = None,
         on_start_scan_for_device: Callable[[str], None] | None = None,
         on_refresh_smart: Callable[[str], None] | None = None,
+        on_open_summary: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__()
         self.store = store
@@ -105,9 +106,6 @@ class MainWindow(QMainWindow):
         top_layout.addWidget(self.lbl_eta)
         top_layout.addWidget(self.btn_toggle)
         top_layout.addWidget(self.btn_stop)
-        top_layout.addWidget(self.btn_quit)
-        top_layout.addWidget(self.lbl_lang)
-        top_layout.addWidget(self.combo_lang)
         main_layout.addWidget(top_bar)
 
         self.tabs = QTabWidget()
@@ -193,6 +191,11 @@ class MainWindow(QMainWindow):
         for code_or_label, limit_bytes in self._SCAN_LIMIT_OPTIONS:
             text_label = unlimited_label if code_or_label == "unlimited" else code_or_label
             self.cmb_scan_limit.addItem(text_label, limit_bytes)
+        quick_label = self._t_or(
+            "scan_limit_random_quick",
+            "Szybki losowy (250 próbek)" if self.tr.lang == "pl" else "Quick Random (250 samples)",
+        )
+        self.cmb_scan_limit.addItem(quick_label, "random_quick")
         idx_l = self.cmb_scan_limit.findData(prev_limit)
         if idx_l >= 0:
             self.cmb_scan_limit.setCurrentIndex(idx_l)
@@ -217,10 +220,45 @@ class MainWindow(QMainWindow):
             return 250
         return None
 
+    def _handle_open_summary(self) -> None:
+        snap = self.store.snapshot_for_ui()
+        dev = snap.get("selected_device") or self._summary_device_path
+        if dev and callable(self.on_open_summary):
+            self.on_open_summary(str(dev))
+
+    def set_summary_available(
+        self,
+        device_path: str | None,
+        available: bool,
+        timestamp_label: str = "",
+    ) -> None:
+        if not hasattr(self, "btn_summary"):
+            return
+        self._summary_device_path = device_path
+        self.btn_summary.setEnabled(bool(available and device_path))
+        is_pl = self.tr.lang == "pl"
+        if available and device_path:
+            tip = (
+                f"Otwórz zapisany raport dla {device_path}"
+                + (f" ({timestamp_label})" if timestamp_label else "")
+                if is_pl
+                else f"Open saved report for {device_path}"
+                + (f" ({timestamp_label})" if timestamp_label else "")
+            )
+        else:
+            tip = (
+                "Brak zapisanego raportu dla wybranego dysku"
+                if is_pl
+                else "No saved report for selected device"
+            )
+        self.btn_summary.setToolTip(tip)
+
     def _apply_static_translations(self) -> None:
         self.setWindowTitle(self.tr.t("app_title"))
         self._ensure_scanner_controls()
         self.lbl_lang.setText(self.tr.t("lang_label"))
+        if hasattr(self, "btn_summary"):
+            self.btn_summary.setText("Raport" if self.tr.lang == "pl" else "Report")
         if hasattr(self, "btn_about"):
             self.btn_about.setText("O programie" if self.tr.lang == "pl" else "About")
         if hasattr(self, "btn_stop"):
@@ -410,6 +448,9 @@ class MainWindow(QMainWindow):
             self.lbl_device.setText(self.tr.t("device_none"))
 
         self._set_scan_locks(bool(snap.get("scan_running")))
+        sync_cb = getattr(self, "on_sync_summary_state", None)
+        if callable(sync_cb):
+            sync_cb()
         self.progress_bar.setValue(int(snap["progress_pct"]))
         self.lbl_eta.setText(self.tr.t("eta_label", eta=snap["eta_text"]))
         running = bool(snap.get("scan_running"))
@@ -483,15 +524,34 @@ class MainWindow(QMainWindow):
         self.btn_about.setObjectName("SecondaryBtn")
         self.btn_about.clicked.connect(self._open_about_dialog)
 
+        if not hasattr(self, "btn_summary"):
+            self.btn_summary = QPushButton("Raport" if self.tr.lang == "pl" else "Report")
+            self.btn_summary.setEnabled(False)
+            self.btn_summary.clicked.connect(self._handle_open_summary)
+
         target_layout = self._resolve_recalibrate_target_layout()
         if target_layout is not None:
             target_layout.addWidget(self.btn_recalibrate)
+            target_layout.addWidget(self.btn_summary)
             target_layout.addWidget(self.btn_about)
+            if hasattr(self, "lbl_lang"):
+                target_layout.addWidget(self.lbl_lang)
+            if hasattr(self, "combo_lang"):
+                target_layout.addWidget(self.combo_lang)
+            if hasattr(self, "btn_quit"):
+                target_layout.addWidget(self.btn_quit)
         else:
             tb = self.addToolBar("Kalibracja")
             tb.setMovable(False)
             tb.addWidget(self.btn_recalibrate)
+            tb.addWidget(self.btn_summary)
             tb.addWidget(self.btn_about)
+            if hasattr(self, "lbl_lang"):
+                tb.addWidget(self.lbl_lang)
+            if hasattr(self, "combo_lang"):
+                tb.addWidget(self.combo_lang)
+            if hasattr(self, "btn_quit"):
+                tb.addWidget(self.btn_quit)
 
     def _selected_device_path(self) -> str | None:
         snap = self.store.snapshot_for_ui() if hasattr(self, "store") else {}

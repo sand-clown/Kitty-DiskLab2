@@ -1,3 +1,8 @@
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+from typing import Any
 import os
 import sys
 from pathlib import Path
@@ -17,6 +22,7 @@ from ui.summary_dialog import ScanSummaryDialog
 class _ScannerNotifier(QObject):
     error_occurred = Signal(str)
     scan_finished_naturally = Signal()
+    sync_summary_requested = Signal()
 
 
 def main() -> int:
@@ -101,27 +107,129 @@ def main() -> int:
         on_start_scan_for_device=start_scan_for_device,
         on_refresh_smart=refresh_smart_for_device,
     )
-    def _on_scan_finished_naturally() -> None:
-        if manual_stop:
-            return
+    reports_dir = Path(__file__).resolve().parent / "reports"
+    reports_by_device: dict[str, dict[str, Any]] = {}
+
+    def _safe_slug(dev_path: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]+", "_", dev_path.strip("/")) or "device"
+
+    def _find_latest_report_on_disk(dev_path: str) -> dict[str, Any] | None:
+        if not dev_path or not reports_dir.is_dir():
+            return None
+        prefix = f"{_safe_slug(dev_path)}_"
+        for path in sorted(reports_dir.glob(f"{prefix}*.json"), reverse=True):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def _autosave_report_json(dev_path: str, report_dict: dict[str, Any]) -> None:
+        try:
+            reports_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_path = reports_dir / f"{_safe_slug(dev_path)}_{stamp}.json"
+            out_path.write_text(
+                json.dumps(report_dict, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    def _get_or_load_report(dev_path: str) -> dict[str, Any] | None:
+        if not dev_path:
+            return None
+        if dev_path in reports_by_device:
+            return reports_by_device[dev_path]
+        disk_rep = _find_latest_report_on_disk(dev_path)
+        if disk_rep is not None:
+            reports_by_device[dev_path] = disk_rep
+            return disk_rep
+        return None
+
+    def _sync_summary_button() -> None:
         snap = store.snapshot_for_ui()
-        if not snap.get("samples"):
-            return
-        dlg = ScanSummaryDialog(snap, lang=translator.lang, parent=window)
+        dev = str(snap.get("selected_device") or "")
+        rep = _get_or_load_report(dev)
+        ts = str(rep.get("generated_at") or "") if isinstance(rep, dict) else ""
+        window.set_summary_available(dev or None, rep is not None, ts)
+
+    def _show_report_dialog(
+        dev_path: str,
+        report_dict: dict[str, Any] | None = None,
+        snap: dict[str, Any] | None = None,
+    ) -> None:
+        dlg = ScanSummaryDialog(snap or {}, lang=translator.lang, parent=window)
+        if isinstance(report_dict, dict):
+            dlg.report_data = report_dict
+            dlg.txt_report.setPlainText(dlg._format_readable_report())
         dlg.exec()
+        _sync_summary_button()
+
+    def _on_open_summary_for_device(dev_path: str) -> None:
+        try:
+            rep = _get_or_load_report(dev_path)
+            if rep is None:
+                return
+            snap = dict(store.snapshot_for_ui())
+            snap.setdefault("random_sample_count", window.current_random_sample_count())
+            _show_report_dialog(dev_path, report_dict=rep, snap=snap)
+        except Exception as exc:
+            print(f"[Kitty-DiskLab2] Błąd otwierania raportu dla {dev_path}: {exc}", file=sys.stderr)
+
+    window.on_open_summary = _on_open_summary_for_device
+    window.on_sync_summary_state = _sync_summary_button
+
+    def _on_scan_finished_naturally() -> None:
+        try:
+            if manual_stop:
+                return
+            snap = dict(store.snapshot_for_ui())
+            snap["random_sample_count"] = window.current_random_sample_count()
+            samples = snap.get("samples") or []
+            dev = str(snap.get("selected_device") or getattr(scanner, "_last_device_path", "") or "")
+            if not samples or not dev:
+                return
+            snap["selected_device"] = dev
+            builder_dlg = ScanSummaryDialog(snap, lang=translator.lang, parent=window)
+            report_dict = builder_dlg.report_data
+            reports_by_device[dev] = report_dict
+            _autosave_report_json(dev, report_dict)
+            _sync_summary_button()
+            _show_report_dialog(dev, report_dict=report_dict, snap=snap)
+        except Exception as exc:
+            print(f"[Kitty-DiskLab2] Błąd generowania/zapisu raportu: {exc}", file=sys.stderr)
 
     notifier.scan_finished_naturally.connect(_on_scan_finished_naturally)
+    notifier.sync_summary_requested.connect(_sync_summary_button)
 
     orig_set_running = store.set_scan_running
+    orig_append_batch = store.append_scan_batch
+
+    def _emit_running_transition(was_running: bool, now_running: bool) -> None:
+        if was_running and not now_running and not manual_stop:
+            notifier.scan_finished_naturally.emit()
+        else:
+            notifier.sync_summary_requested.emit()
 
     def _wrapped_set_running(running: bool) -> None:
         was_running = bool(store.snapshot_for_ui().get("scan_running"))
         orig_set_running(running)
-        if was_running and not running and not manual_stop:
-            notifier.scan_finished_naturally.emit()
+        now_running = bool(store.snapshot_for_ui().get("scan_running"))
+        _emit_running_transition(was_running, now_running)
+
+    def _wrapped_append_scan_batch(batch, progress_pct, eta_text, running=None):
+        was_running = bool(store.snapshot_for_ui().get("scan_running"))
+        orig_append_batch(batch, progress_pct, eta_text, running=running)
+        now_running = bool(store.snapshot_for_ui().get("scan_running"))
+        _emit_running_transition(was_running, now_running)
 
     store.set_scan_running = _wrapped_set_running  # type: ignore[method-assign]
+    store.append_scan_batch = _wrapped_append_scan_batch  # type: ignore[method-assign]
 
+    _sync_summary_button()
     window.show()
     return app.exec()
 

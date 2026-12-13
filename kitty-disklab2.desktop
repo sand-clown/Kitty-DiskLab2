@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Kitty-DiskLab2
+Comment=Disk surface diagnostics and S.M.A.R.T. analyzer
+Exec=/usr/local/bin/kitty-disklab2
+Icon=kitty-disklab2
+Terminal=true
+Categories=System;Utility;Monitor;
+Keywords=disk;smart;ssd;hdd;nvme;diagnostics;

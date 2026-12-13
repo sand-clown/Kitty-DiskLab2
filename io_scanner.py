@@ -325,16 +325,31 @@ class DirectIoScanner:
                 )
                 sample_idx += 1
                 self._next_sample_idx = sample_idx
-                offset += read_len
-                self._resume_offset = offset
+                if random_offsets is not None:
+                    rand_pos += 1
+                    self._resume_offset = random_offsets[rand_pos] if rand_pos < len(random_offsets) else end_offset
+                else:
+                    offset += read_len
+                    self._resume_offset = offset
 
-                if len(batch) >= cfg.batch_size or offset >= end_offset:
-                    done_bytes = offset - start_offset
-                    pct = (done_bytes / scan_span) * 100.0
+                is_done_now = (
+                    (rand_pos >= len(random_offsets))
+                    if random_offsets is not None
+                    else (offset >= end_offset)
+                )
+
+                if len(batch) >= cfg.batch_size or is_done_now:
+                    if random_offsets is not None:
+                        done_bytes = min(total_plan_bytes, rand_pos * block_size)
+                        span_ref = max(1, total_plan_bytes)
+                    else:
+                        done_bytes = offset - start_offset
+                        span_ref = max(1, scan_span)
+                    pct = min(100.0, max(0.0, (done_bytes / span_ref) * 100.0))
                     elapsed_total_s = max(1e-6, (time.perf_counter_ns() - t_start_ns) / 1_000_000_000.0)
                     speed_bps = done_bytes / elapsed_total_s
-                    eta_s = ((scan_span - done_bytes) / speed_bps) if speed_bps > 0 else 0.0
-                    still_running = (offset < end_offset) and (not self._stop_event.is_set())
+                    eta_s = (max(0, span_ref - done_bytes) / speed_bps) if speed_bps > 0 else 0.0
+                    still_running = (not is_done_now) and (not self._stop_event.is_set())
 
                     self.store.append_scan_batch(
                         batch=batch,
