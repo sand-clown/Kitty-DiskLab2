@@ -107,7 +107,7 @@ def main() -> int:
         on_start_scan_for_device=start_scan_for_device,
         on_refresh_smart=refresh_smart_for_device,
     )
-    reports_dir = Path(__file__).resolve().parent / "reports"
+    reports_dir = Path("/var/lib/kitty-disklab2/reports")
     reports_by_device: dict[str, dict[str, Any]] = {}
 
     def _safe_slug(dev_path: str) -> str:

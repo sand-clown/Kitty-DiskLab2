@@ -351,7 +351,7 @@ def _slugify(text: str | None, fallback: str = "unknown") -> str:
 def baselines_dir(project_root: str | Path | None = None) -> Path:
     if project_root is not None:
         return Path(project_root) / "baselines"
-    return Path(__file__).resolve().parent / "baselines"
+    return Path("/var/lib/kitty-disklab2/baselines")
 
 
 def _transport_tag(drive_type: str | None = None, is_usb: bool = False, transport: str | None = None) -> str:
