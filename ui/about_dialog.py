@@ -34,7 +34,7 @@ class AboutDialog(QDialog):
         is_pl = self.lang == "pl"
 
         self.setWindowTitle(
-            "O programie — Kitty-DiskLab2 v1.0" if is_pl else "About — Kitty-DiskLab2 v1.0"
+            "O programie — Kitty-DiskLab2 v1.0.1" if is_pl else "About — Kitty-DiskLab2 v1.0.1"
         )
         self.setMinimumWidth(470)
         icon = load_app_icon()
@@ -57,7 +57,7 @@ class AboutDialog(QDialog):
         title_box = QVBoxLayout()
         title_box.setSpacing(4)
         lbl_title = QLabel(
-            "<b>Kitty-DiskLab2</b> <span style='color:#64748b;'>v1.0.0</span>"
+            "<b>Kitty-DiskLab2</b> <span style='color:#64748b;'>v1.0.1</span>"
         )
         lbl_title.setTextFormat(Qt.TextFormat.RichText)
         lbl_title.setStyleSheet("font-size: 16px;")

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -u
+
+APP_DIR="/opt/kitty-disklab2"
+PY_BIN="/usr/bin/python3"
+MAIN_PY="${APP_DIR}/main.py"
+
+if [ "${EUID:-0}" -ne 0 ]; then
+    exec pkexec /usr/bin/kitty-disklab2 "$@"
+fi
+
+TARGET_UID="${PKEXEC_UID:-1000}"
+
+export APP_DIR
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${TARGET_UID}}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export DISPLAY="${DISPLAY:-:0}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+
+exec "$PY_BIN" "$MAIN_PY" "$@"

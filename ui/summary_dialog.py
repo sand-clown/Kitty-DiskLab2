@@ -899,7 +899,7 @@ class ScanSummaryDialog(QDialog):
 
         _raw_report = {
             "app": "Kitty-DiskLab2",
-            "version": "1.0.0",
+            "version": "1.0.1",
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "device": dev_path,
             "model": model,
