@@ -1,20 +1,38 @@
 #!/usr/bin/env bash
-set -u
+set -euo pipefail
 
 APP_DIR="/opt/kitty-disklab2"
 PY_BIN="/usr/bin/python3"
 MAIN_PY="${APP_DIR}/main.py"
 
+# Uruchomienie z uprawnieniami użytkownika.
 if [ "${EUID:-0}" -ne 0 ]; then
     exec pkexec /usr/bin/kitty-disklab2 "$@"
 fi
 
+# Środowisko sesji użytkownika zachowane przez Polkit.
 TARGET_UID="${PKEXEC_UID:-1000}"
 
 export APP_DIR
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${TARGET_UID}}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
-export DISPLAY="${DISPLAY:-:0}"
-export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
+export XDG_RUNTIME_DIR="/run/user/${TARGET_UID}"
+
+# Wybór backendu Qt.
+if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${DISPLAY:-}" ]; then
+        # Sesja mieszana: preferuj Wayland tylko przy jawnej sesji Wayland.
+        if [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then
+            export QT_QPA_PLATFORM="wayland"
+        else
+            export QT_QPA_PLATFORM="xcb"
+        fi
+    elif [ -n "${DISPLAY:-}" ]; then
+        export QT_QPA_PLATFORM="xcb"
+    elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        export QT_QPA_PLATFORM="wayland"
+    else
+        echo "Kitty-DiskLab2: nie wykryto dostępnej sesji graficznej." >&2
+        exit 1
+    fi
+fi
 
 exec "$PY_BIN" "$MAIN_PY" "$@"

@@ -5,6 +5,7 @@ from device_profile import detect_device_profile
 
 from dataclasses import dataclass
 import errno
+import io
 import random
 import mmap
 import os
@@ -194,10 +195,12 @@ class DirectIoScanner:
 
         flags = os.O_RDONLY | getattr(os, "O_DIRECT", 0)
         fd: int | None = None
+        stream: io.FileIO | None = None
         buf: AlignedDirectBuffer | None = None
 
         try:
             fd = os.open(device_path, flags)
+            stream = io.FileIO(fd, mode="r", closefd=False)
             total_size = _get_block_device_size_bytes(fd, device_path)
             if total_size <= 0:
                 raise RuntimeError(f"Nie udało się ustalić rozmiaru urządzenia: {device_path}")
@@ -237,7 +240,7 @@ class DirectIoScanner:
                     w_mv = mv if w_len == block_size else mv[:w_len]
                     try:
                         os.lseek(fd, rand_off, os.SEEK_SET)
-                        os.readinto(fd, w_mv)
+                        stream.readinto(w_mv)
                     except OSError:
                         pass
 
@@ -295,7 +298,7 @@ class DirectIoScanner:
                 t0_ns = time.perf_counter_ns()
                 try:
                     os.lseek(fd, offset, os.SEEK_SET)
-                    bytes_read = os.readinto(fd, target_mv)
+                    bytes_read = stream.readinto(target_mv)
                     if bytes_read is None or bytes_read <= 0:
                         failed = True
                         bytes_read = 0
@@ -385,6 +388,8 @@ class DirectIoScanner:
             self.store.set_scan_running(False)
             if buf is not None:
                 buf.close()
+            if stream is not None:
+                stream.close()
             if fd is not None:
                 try:
                     os.close(fd)

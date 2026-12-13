@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from version import APP_VERSION
 from dataclasses import dataclass, field
 
 from datetime import datetime
@@ -899,7 +901,7 @@ class ScanSummaryDialog(QDialog):
 
         _raw_report = {
             "app": "Kitty-DiskLab2",
-            "version": "1.0.1",
+            "version": APP_VERSION,
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "device": dev_path,
             "model": model,

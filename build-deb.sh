@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="$(dpkg --print-architecture)"
-VERSION="1.0.1"
+VERSION="1.0.2"
 PACKAGE="kitty-disklab2"
 
 if [ "$ARCH" != "amd64" ]; then

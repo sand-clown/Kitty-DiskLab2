@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="Kitty-DiskLab2 Logo" width="96" height="96"/>
 </p>
 
-# Kitty-DiskLab2 (v1.0.1)
+# Kitty-DiskLab2 (v1.0.2)
 
 *Bo każdy podejrzany sektor trzeba najpierw porządnie obwąchać łapką.* 🐱💾
 
@@ -26,12 +26,12 @@ Udostępniane na licencji **GNU General Public License v3.0 (GPLv3)** — zobacz
 
 Pakiet binarny jest przygotowany dla systemów Linux x86_64 (amd64).
 
-1. Pobierz plik `kitty-disklab2_1.0.1_amd64.deb` z sekcji Releases repozytorium GitHub.
+1. Pobierz plik `kitty-disklab2_1.0.2_amd64.deb` z sekcji Releases repozytorium GitHub.
 2. Otwórz terminal w katalogu pobranego pliku.
 3. Zainstaluj aplikację:
 
    ```bash
-   sudo apt install ./kitty-disklab2_1.0.1_amd64.deb
+   sudo apt install ./kitty-disklab2_1.0.2_amd64.deb
    ```
 
 Po instalacji uruchom Kitty-DiskLab2 z menu aplikacji.

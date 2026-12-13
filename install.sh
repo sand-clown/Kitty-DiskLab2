@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="$(dpkg --print-architecture)"
-DEB="$ROOT/dist/kitty-disklab2_1.0.1_${ARCH}.deb"
+DEB="$ROOT/dist/kitty-disklab2_1.0.2_${ARCH}.deb"
 
 if [ ! -f "$DEB" ]; then
     echo "Nie znaleziono pakietu:"

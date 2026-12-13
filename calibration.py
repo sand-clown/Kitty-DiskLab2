@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import ctypes
 import errno
 import fcntl
+import io
 import json
 import math
 import mmap
@@ -181,6 +182,7 @@ def run_quick_calibration(
     rng = random.Random(seed)
     flags = os.O_RDONLY | getattr(os, "O_DIRECT", 0)
     fd = os.open(device_path, flags)
+    stream = io.FileIO(fd, mode="r", closefd=False)
 
     try:
         total_size = _get_device_size_bytes(fd)
@@ -210,7 +212,7 @@ def run_quick_calibration(
                     t0_ns = time.perf_counter_ns()
                     try:
                         os.lseek(fd, offset, os.SEEK_SET)
-                        read_bytes = os.readinto(fd, buf.view)
+                        read_bytes = stream.readinto(buf.view)
                     except OSError as exc:
                         if exc.errno in (errno.EIO, errno.EFAULT, errno.ENODATA, errno.ENOMEDIUM):
                             errors += 1
@@ -275,6 +277,7 @@ def run_quick_calibration(
             serial=ident.serial,
         )
     finally:
+        stream.close()
         os.close(fd)
 
 
