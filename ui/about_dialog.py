@@ -98,6 +98,19 @@ class AboutDialog(QDialog):
         lbl_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         lbl_info.setOpenExternalLinks(True)
         lbl_info.setWordWrap(True)
+        notes_text = (
+            "<b>Co nowego w v1.1.1:</b> skok po błędach odczytu/UNC do kolejnej granicy 1 MiB, "
+            "prędkość i ETA liczone po faktycznie odczytanych bajtach, wznowienie skanu po UNC "
+            "oraz optymalizacja siatki sektorów i podsumowania."
+            if is_pl
+            else "<b>What's new in v1.1.1:</b> 1 MiB skip after read/UNC errors, "
+            "speed and ETA calculated from measured bytes, resume after UNC skip, "
+            "and faster sector grid and summary dialog."
+        )
+        lbl_notes = QLabel(notes_text)
+        lbl_notes.setTextFormat(Qt.TextFormat.RichText)
+        lbl_notes.setWordWrap(True)
+        layout.addWidget(lbl_notes)
         layout.addWidget(lbl_info)
 
         btn_row = QHBoxLayout()

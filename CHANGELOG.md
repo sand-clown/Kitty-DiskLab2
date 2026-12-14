@@ -4,6 +4,22 @@ All notable changes to Kitty-DiskLab2 are documented in this file.
 
 Wszystkie istotne zmiany w projekcie Kitty-DiskLab2 są dokumentowane w tym pliku.
 
+## [1.1.1] - 2026-12-14
+
+### Polski
+
+- Dodano automatyczny przeskok po błędach odczytu/UNC w trybie sekwencyjnym na kolejną wyrównaną granicę `1 MiB` (z przycięciem do końca zakresu) bez przerywania skanu.
+- Rozdzielono postęp adresowy (`done_bytes`) od faktycznie odczytanych bajtów (`measured_bytes`), dzięki czemu prędkość i `ETA` nie zawyżają się po skokach `UNC`.
+- Zoptymalizowano siatkę sektorów (`ui/tab_grid.py`), okno podsumowania (`ui/summary_dialog.py`), ocenę dysku (`assessment.py`) oraz odczyt S.M.A.R.T. (`smart_reader.py`).
+- Dodano testy jednostkowe dla skoków `UNC`, `ETA` oraz wznowienia skanu (`resume=True`) i zaktualizowano okno `About`.
+
+### English
+
+- Added sequential skip-on-error (`UNC` / `OSError`) to the next aligned `1 MiB` boundary (clamped to `end_offset`) without aborting the scan.
+- Separated address progress (`done_bytes`) from actually read bytes (`measured_bytes`) so throughput and `ETA` stay accurate across `UNC` skips.
+- Optimized sector grid rendering (`ui/tab_grid.py`), summary dialog (`ui/summary_dialog.py`), drive assessment (`assessment.py`), and S.M.A.R.T. reading (`smart_reader.py`).
+- Added unit tests for `UNC` skipping, `ETA`, and scan resumption (`resume=True`), and updated the `About` dialog.
+
 ## [1.1.0] - 2026-12-14
 
 ### Polski
