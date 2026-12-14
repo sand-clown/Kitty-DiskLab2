@@ -1,4 +1,5 @@
 from __future__ import annotations
+import re
 
 from version import APP_VERSION
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -684,6 +686,7 @@ class ScanSummaryDialog(QDialog):
 
         self.txt_report = QTextEdit()
         self.txt_report.setReadOnly(True)
+        self.txt_report.textChanged.connect(self._apply_report_highlighting)
         self.txt_report.setPlainText(summary_txt)
         layout.addWidget(self.txt_report, stretch=1)
 
@@ -1069,6 +1072,58 @@ class ScanSummaryDialog(QDialog):
 
 
 
+    def _apply_report_highlighting(self) -> None:
+        doc = getattr(self, "txt_report", None)
+        if doc is None:
+            return
+        doc.blockSignals(True)
+        try:
+            tdoc = doc.document()
+            cursor = QTextCursor(tdoc)
+            cursor.select(QTextCursor.SelectionType.Document)
+            cursor.setCharFormat(QTextCharFormat())
+
+            crit_fmt = QTextCharFormat()
+            crit_fmt.setForeground(QColor("#c92a2a"))
+            crit_fmt.setFontWeight(700)
+
+            warn_fmt = QTextCharFormat()
+            warn_fmt.setForeground(QColor("#b45309"))
+            warn_fmt.setFontWeight(600)
+
+            ok_fmt = QTextCharFormat()
+            ok_fmt.setForeground(QColor("#15803d"))
+
+            crit_words = ("krytyczny", "critical", "wymiana nośnika", "zalecana archiwizacja")
+            warn_words = ("wymaga uwagi", "warning", "wolniejszych odczyt", "wolniejszy odczyt", "ostrzeż", "kopia zapasowa")
+            ok_words = ("dobry", "healthy", "może być nadal użytkowany", "prawidłowym czasie odczytu")
+
+            pos = 0
+            for line in tdoc.toPlainText().splitlines():
+                low = line.lower()
+                has_nonzero_unc = bool(re.search(r"\bunc\s*[:=(]\s*[1-9][0-9]*\b", low))
+                has_zero_unc = bool(re.search(r"\bunc\s*[:=(]\s*0\b", low))
+                has_nonzero_slow = bool(re.search(r"\bslow\s*[:=(]\s*[1-9][0-9]*\b", low))
+                has_zero_slow = bool(re.search(r"\bslow\s*[:=(]\s*0\b", low))
+                zero_samples_line = has_zero_slow and has_zero_unc and "wyniki próbek:" in low
+
+                fmt = None
+                if has_nonzero_unc or any(k in low for k in crit_words):
+                    fmt = crit_fmt
+                elif has_nonzero_slow or (not zero_samples_line and any(k in low for k in warn_words) and "nie odnotowano wolniejszych" not in low):
+                    fmt = warn_fmt
+                elif any(k in low for k in ok_words) and "brak" not in low:
+                    fmt = ok_fmt
+
+                if fmt is not None and len(line) > 0:
+                    c = QTextCursor(tdoc)
+                    c.setPosition(pos)
+                    c.setPosition(pos + len(line), QTextCursor.MoveMode.KeepAnchor)
+                    c.setCharFormat(fmt)
+                pos += len(line) + 1
+        finally:
+            doc.blockSignals(False)
+
     def _format_readable_report(self, r: dict[str, Any] | None = None) -> str:
         r = r if isinstance(r, dict) else (getattr(self, "report_data", None) or {})
         tr_obj = getattr(self, "tr", None)
@@ -1122,6 +1177,7 @@ class ScanSummaryDialog(QDialog):
             gen_date = str(r.get("generated_at") or "").split("T")[0]
             slow_n = int(cnt.get("SLOW", 0))
             unc_n = int(cnt.get("UNC", 0))
+            unc_bullet = (f"- Wykryto błędy odczytu danych (UNC: {unc_n})." if unc_n > 0 else f"- Nie wykryto błędów odczytu danych (UNC: {unc_n}).")
             ok_n = int(cnt.get("OK", 0))
             tot_n = int(r.get("samples_total", ok_n + slow_n + unc_n))
 
@@ -1198,7 +1254,7 @@ class ScanSummaryDialog(QDialog):
                 f"[1. OPIS KOŃCOWY]\n"
                 f"{sec.get('overview', '')}\n"
                 f"- Wynik diagnostyki: {verdict_pl}.\n"
-                f"- Nie wykryto błędów odczytu danych (UNC: {unc_n}).\n"
+                f"{unc_bullet}\n"
                 f"- Parametry S.M.A.R.T.: {status_raw or 'OK'} ({score_str}).\n"
                 f"- Temperatura pracy: {temp_str}.\n"
                 f"{slow_bullet}\n"
@@ -1231,6 +1287,7 @@ class ScanSummaryDialog(QDialog):
                 f"{wear_extra.lstrip()}\n\n"
                 f"Raport przedstawia wyniki diagnostyki wykonanej w dniu {gen_date}. "
                 f"Ocena dotyczy wyłącznie danych zebranych podczas badania i nie stanowi gwarancji dalszej bezawaryjnej pracy urządzenia."
+                f"\n\nZakres i ograniczenia: wynik dotyczy wyłącznie zbadanego zakresu i próbek (nie zastępuje pełnego skanu powierzchni każdego sektora). Na wyniki odczytu i opóźnień mogą wpływać przewody, porty, adaptery USB oraz stabilność zasilania.\n\n[DANE TECHNICZNE DLA ZAAWANSOWANYCH]\n- Urządzenie: {r.get('device') or r.get('selected_device') or '-'} | Model: {r.get('model') or r.get('device_model') or '-'}\n- Interfejs / połączenie: {conn_str} | Tryb: {r.get('scan_mode') or r.get('mode') or '-'} | Blok: {r.get('block_size_bytes') or r.get('block_size') or 0} B\n- Próbki: OK={ok_n}, SLOW={slow_n}, UNC={unc_n}, łącznie={tot_n}\n- S.M.A.R.T.: status={_st_pl}, wynik={_sc_txt_pl}, temp={temp_str}"
             )
 
         _st_en = str(smart.get("health_status") or smart.get("status") or "OK").upper()
@@ -1275,22 +1332,35 @@ class ScanSummaryDialog(QDialog):
             f"{sec.get('uptime_estimate', {}).get('label', '')} — {sec.get('uptime_estimate', {}).get('detail', '')}\n\n"
         )
 
+    def _default_base_name(self) -> str:
+        r = getattr(self, "report", {}) or {}
+        snap = getattr(self, "snap", {}) or {}
+        raw_dev = str(r.get("device") or r.get("selected_device") or snap.get("selected_device") or "disk")
+        clean = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_dev).name).strip("_") or "disk"
+        ts = str(r.get("timestamp") or snap.get("timestamp") or "").strip()
+        clean_ts = re.sub(r"[^A-Za-z0-9_-]+", "", ts)
+        return f"kicia_disklab_{clean}_{clean_ts}" if clean_ts else f"kicia_disklab_{clean}_report"
+
     def _save_json(self) -> None:
         default_path = str(Path.home() / f"{self._default_base_name()}.json")
         out_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Zapisz raport JSON" if self.lang == "pl" else "Save JSON Report",
+            "Zapisz JSON" if self.lang == "pl" else "Save JSON",
             default_path,
             "JSON (*.json)",
         )
         if not out_path:
             return
-        Path(out_path).write_text(json.dumps(self.report_data, ensure_ascii=False, indent=2), encoding="utf-8")
-        QMessageBox.information(
-            self,
-            "Zapisano" if self.lang == "pl" else "Saved",
-            f"{out_path}",
-        )
+        target = Path(out_path)
+        if not target.suffix:
+            target = target.with_suffix(".json")
+        try:
+            payload = self._build_report_dict() if hasattr(self, "_build_report_dict") else getattr(self, "report", {})
+            target.write_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Błąd zapisu" if self.lang == "pl" else "Save Error", str(exc))
+            return
+        QMessageBox.information(self, "Zapisano" if self.lang == "pl" else "Saved", str(target))
 
     def _save_txt(self) -> None:
         default_path = str(Path.home() / f"{self._default_base_name()}.txt")
@@ -1302,12 +1372,15 @@ class ScanSummaryDialog(QDialog):
         )
         if not out_path:
             return
-        Path(out_path).write_text(self.txt_report.toPlainText(), encoding="utf-8")
-        QMessageBox.information(
-            self,
-            "Zapisano" if self.lang == "pl" else "Saved",
-            f"{out_path}",
-        )
+        target = Path(out_path)
+        if not target.suffix:
+            target = target.with_suffix(".txt")
+        try:
+            target.write_text(self.txt_report.toPlainText(), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Błąd zapisu" if self.lang == "pl" else "Save Error", str(exc))
+            return
+        QMessageBox.information(self, "Zapisano" if self.lang == "pl" else "Saved", str(target))
 
 def _build_action_and_estimate(is_pl, code, is_ssd, is_usb, unc_n, slow_n, has_metrics, sig):
     if code == "HEALTHY" and unc_n == 0 and has_metrics:

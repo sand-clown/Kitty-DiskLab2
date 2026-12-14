@@ -169,3 +169,29 @@ def test_summary_button_state_per_selected_device(qapp) -> None:
 
     sync_for_device("/dev/sdb")
     assert win.btn_summary.isEnabled() is False
+
+
+def test_save_txt_writes_report_to_selected_path(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from ui.summary_dialog import ScanSummaryDialog
+
+    dlg = ScanSummaryDialog({"device": "/dev/sdb", "model": "Hitachi"}, lang="pl")
+    expected_text = "PODSUMOWANIE SKANU\nUNC=0, SLOW=0"
+    dlg.txt_report.setPlainText(expected_text)
+
+    target_file = tmp_path / "custom_scan_report.txt"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *args, **kwargs: (str(target_file), "Text (*.txt)")),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        staticmethod(lambda *args, **kwargs: QMessageBox.StandardButton.Ok),
+    )
+
+    dlg._save_txt()
+
+    assert target_file.exists()
+    assert target_file.read_text(encoding="utf-8") == expected_text
