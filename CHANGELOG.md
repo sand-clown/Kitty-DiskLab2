@@ -1,3 +1,7 @@
+## 1.1.2 (2026-12-14)
+- Uporządkowano układ raportu podsumowania w oknie `ScanSummaryDialog` przy zachowaniu sekcji `[1.]`–`[5.]` i przeliczeń sektorów `512 B` / `4096 B`.
+- Poprawiono podświetlanie liczników zerowych (`SLOW=0`, `UNC=0`) oraz eksport raportów TXT/JSON.
+
 # Changelog
 
 All notable changes to Kitty-DiskLab2 are documented in this file.

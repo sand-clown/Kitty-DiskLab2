@@ -195,3 +195,37 @@ def test_save_txt_writes_report_to_selected_path(qapp, tmp_path, monkeypatch):
 
     assert target_file.exists()
     assert target_file.read_text(encoding="utf-8") == expected_text
+
+
+def test_highlighting_skips_zero_counters_and_colors_nonzero(qapp):
+    from ui.summary_dialog import ScanSummaryDialog
+
+    dlg = ScanSummaryDialog({"device": "/dev/sdb", "model": "Hitachi"}, lang="pl")
+    lines = [
+        "Wyniki próbek: OK=250, SLOW=0, UNC=0, łącznie=250",
+        "Wyniki próbek: OK=247, SLOW=3, UNC=0, łącznie=250",
+        "UNC: 1 sektor uszkodzony",
+    ]
+    dlg.txt_report.setPlainText("\n".join(lines))
+    dlg._apply_report_highlighting()
+
+    doc = dlg.txt_report.document()
+    colors_by_line = []
+    block = doc.begin()
+    while block.isValid():
+        it = block.begin()
+        line_colors = []
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.text().strip():
+                line_colors.append(frag.charFormat().foreground().color().name())
+            it += 1
+        if line_colors:
+            colors_by_line.append(line_colors)
+        block = block.next()
+
+    assert "#b45309" not in colors_by_line[0]
+    assert "#c92a2a" not in colors_by_line[0]
+    assert "#b45309" in colors_by_line[1]
+    assert "#c92a2a" in colors_by_line[2]
+    dlg.close()
