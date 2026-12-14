@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="Kitty-DiskLab2 Logo" width="96" height="96"/>
 </p>
 
-# Kitty-DiskLab2 (v1.0.2)
+# Kitty-DiskLab2 (v1.1.0)
 
 *Podejrzany sektor? Najpierw obwąchać, potem dotknąć łapką.* 🐱💾
 
@@ -16,7 +16,7 @@ Narzędzie diagnostyczne do skanowania powierzchni dysków (**NVMe**, **SSD SATA
 
 ## Zakres funkcjonalny i bezpieczeństwo
 
-**Aktualna wersja 1.0.2 obsługuje wyłącznie operacje odczytu.**
+**Aktualna wersja 1.1.0 obsługuje wyłącznie operacje odczytu.**
 
 Program umożliwia diagnostykę dysków, odczyt danych S.M.A.R.T., skanowanie powierzchni oraz analizę parametrów odczytu. Nie wykonuje operacji modyfikujących zawartość nośników.
 
@@ -80,12 +80,12 @@ Udostępniane na licencji **GNU General Public License v3.0 (GPLv3)** — zobacz
 
 Pakiet binarny jest przygotowany dla systemów Linux x86_64 (amd64).
 
-1. Pobierz plik `kitty-disklab2_1.0.2_amd64.deb` z sekcji Releases repozytorium GitHub.
+1. Pobierz plik `kitty-disklab2_1.1.0_amd64.deb` z sekcji Releases repozytorium GitHub.
 2. Otwórz terminal w katalogu pobranego pliku.
 3. Zainstaluj aplikację:
 
    ```bash
-   sudo apt install ./kitty-disklab2_1.0.2_amd64.deb
+   sudo apt install ./kitty-disklab2_1.1.0_amd64.deb
    ```
 
 Po instalacji uruchom Kitty-DiskLab2 z menu aplikacji.
@@ -130,7 +130,7 @@ The application is written in Python using PySide6 and supports both Polish and 
 
 ### Functional scope and safety
 
-**Version 1.0.2 currently supports read-only operations.**
+**Version 1.1.0 currently supports read-only operations.**
 
 The application provides disk diagnostics, S.M.A.R.T. data reading, surface scanning and read performance analysis. It does not modify the contents of storage devices.
 
@@ -150,11 +150,11 @@ Operations that modify disk contents will be introduced gradually, with appropri
 The Debian package is prepared for Linux systems with **amd64 (x86_64)** architecture.
 
 1. Visit the [GitHub Releases](https://github.com/sand-clown/Kitty-DiskLab2/releases) page.
-2. Download `kitty-disklab2_1.0.2_amd64.deb`.
+2. Download `kitty-disklab2_1.1.0_amd64.deb`.
 3. Install the package using:
 
 ```bash
-sudo apt install ./kitty-disklab2_1.0.2_amd64.deb
+sudo apt install ./kitty-disklab2_1.1.0_amd64.deb
 ```
 
 Launch the application from your desktop application menu.

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="$(dpkg --print-architecture)"
-VERSION="1.0.2"
+VERSION="$(python3 -c 'import version; print(version.APP_VERSION)')"
 PACKAGE="kitty-disklab2"
 
 if [ "$ARCH" != "amd64" ]; then
