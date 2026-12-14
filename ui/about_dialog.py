@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 PROJECT_EMAIL = "sand-clown@niebieskiekran.pl"
 PROJECT_GITHUB_USER = "sand-clown"
 PROJECT_GITHUB_URL = "https://github.com/sand-clown"
-PROJECT_REPO_URL = "https://github.com/sand-clown/kitty-disklab2"
+PROJECT_REPO_URL = "https://github.com/sand-clown/Kitty-DiskLab2"
 RELATED_REPO_URL = "https://github.com/sand-clown/kicia-graf-local"
 
 
@@ -99,11 +99,11 @@ class AboutDialog(QDialog):
         lbl_info.setOpenExternalLinks(True)
         lbl_info.setWordWrap(True)
         notes_text = (
-            "<b>Co nowego w v1.1.1:</b> skok po błędach odczytu/UNC do kolejnej granicy 1 MiB, "
+            "<b>Co nowego w v1.1.2:</b> skok po błędach odczytu/UNC do kolejnej granicy 1 MiB, "
             "prędkość i ETA liczone po faktycznie odczytanych bajtach, wznowienie skanu po UNC "
             "oraz optymalizacja siatki sektorów i podsumowania."
             if is_pl
-            else "<b>What's new in v1.1.1:</b> 1 MiB skip after read/UNC errors, "
+            else "<b>What's new in v1.1.2:</b> 1 MiB skip after read/UNC errors, "
             "speed and ETA calculated from measured bytes, resume after UNC skip, "
             "and faster sector grid and summary dialog."
         )

@@ -7,7 +7,8 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
+from version import APP_VERSION
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from data_layer.store import DataStore
@@ -17,12 +18,14 @@ from io_scanner import DirectIoScanner, ScanConfig
 from smart_reader import refresh_device_smart_into_store
 from ui.main_window import MainWindow
 from ui.summary_dialog import ScanSummaryDialog
+from update_checker import start_background_update_check
 
 
 class _ScannerNotifier(QObject):
     error_occurred = Signal(str)
     scan_finished_naturally = Signal()
     sync_summary_requested = Signal()
+    update_available = Signal(str, str)
 
 
 def main() -> int:
@@ -177,7 +180,21 @@ def main() -> int:
             dlg.report_data = report_dict
             dlg.txt_report.setPlainText(dlg._format_readable_report())
         dlg.exec()
-        _sync_summary_button()
+        def _on_update_available(latest_tag: str, release_url: str) -> None:
+    msg = QMessageBox(window)
+    msg.setIcon(QMessageBox.Icon.Information)
+    msg.setWindowTitle(translator.t("app_title"))
+    msg.setTextFormat(Qt.TextFormat.RichText)
+    msg.setText(
+        f"Dostępna jest nowa wersja <b>{latest_tag}</b> (obecnie zainstalowana: v{APP_VERSION}).<br>"
+        f"<a href='{release_url}'>Otwórz stronę wydania na GitHubie</a>"
+    )
+    msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+    msg.exec()
+
+notifier.update_available.connect(_on_update_available)
+start_background_update_check(notifier.update_available.emit)
+_sync_summary_button()
 
     def _on_open_summary_for_device(dev_path: str) -> None:
         try:
