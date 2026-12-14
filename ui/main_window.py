@@ -38,6 +38,7 @@ class MainWindow(QMainWindow):
         on_start_scan_for_device: Callable[[str], None] | None = None,
         on_refresh_smart: Callable[[str], None] | None = None,
         on_open_summary: Callable[[str], None] | None = None,
+        on_refresh_disks: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self.store = store
@@ -46,6 +47,8 @@ class MainWindow(QMainWindow):
         self.on_stop_scan_cb = on_stop_scan
         self.on_start_scan_for_device_cb = on_start_scan_for_device
         self.on_refresh_smart_cb = on_refresh_smart
+        self.on_refresh_disks_cb = on_refresh_disks
+        self._disk_poll_ticks = 0
         self._last_revision = -1
         self._last_lang = self.tr.lang
 
@@ -434,6 +437,11 @@ class MainWindow(QMainWindow):
                     bar.setTabEnabled(i, not locked)
 
     def _refresh(self, force: bool = False) -> None:
+        self._disk_poll_ticks += 1
+        if force or self._disk_poll_ticks >= 20:
+            self._disk_poll_ticks = 0
+            if callable(getattr(self, "on_refresh_disks_cb", None)):
+                self.on_refresh_disks_cb()
         snap = self.store.snapshot_for_ui()
         lang_changed = self.tr.lang != self._last_lang
         if not force and not lang_changed and snap["revision"] == self._last_revision:

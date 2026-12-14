@@ -42,9 +42,19 @@ def main() -> int:
         if res.permission_denied and not is_root:
             refresh_device_smart_into_store(store, device_path, use_sudo=True)
 
+    known_paths: set[str] = {d.path for d in disks}
     if is_root:
         for d in disks:
             refresh_smart_for_device(d.path)
+    def refresh_disks_list() -> None:
+        nonlocal known_paths
+        current = load_devices_into_store(store, include_virtual=False)
+        current_paths = {d.path for d in current}
+        if is_root:
+            for d in current:
+                if d.path not in known_paths:
+                    refresh_smart_for_device(d.path)
+        known_paths = current_paths
 
     notifier = _ScannerNotifier()
     notifier.error_occurred.connect(
@@ -106,6 +116,7 @@ def main() -> int:
         on_stop_scan=stop_scan,
         on_start_scan_for_device=start_scan_for_device,
         on_refresh_smart=refresh_smart_for_device,
+        on_refresh_disks=refresh_disks_list,
     )
     reports_dir = Path("/var/lib/kitty-disklab2/reports")
     reports_by_device: dict[str, dict[str, Any]] = {}

@@ -1,6 +1,6 @@
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
@@ -251,18 +251,37 @@ class LatencyPlotCanvas(QWidget):
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "0% – 100%")
             return
 
-        # Rozproszone punkty opóźnienia (ms) — delikatne jak na wzorze
-        painter.setPen(Qt.PenStyle.NoPen)
-        for x_px, _spd_v, lat_v, unc_v in sample_coords:
-            if lat_v <= 0.0 and not unc_v:
+        # Zagregowana seria opóźnień po kubełkach (maks. num_bins punktów zamiast tysięcy próbek)
+        lat_pts: list[tuple[QPointF, float, bool]] = []
+        for st in bin_stats:
+            if st is None:
                 continue
-            y_lat = rect.bottom() - min(1.0, lat_v / max_lat) * rect.height()
-            c = self._color_for_latency(lat_v, unc_v)
-            c.setAlpha(135 if not unc_v else 235)
-            painter.setBrush(c)
-            painter.drawEllipse(QPointF(x_px, y_lat), 1.4 if not unc_v else 3.2, 1.4 if not unc_v else 3.2)
+            med_l = float(st.get("med_lat") or 0.0)
+            unc_c = int(st.get("unc_count") or 0)
+            if med_l <= 0.0 and unc_c <= 0:
+                continue
+            y_lat = rect.bottom() - min(1.0, med_l / max_lat) * rect.height()
+            lat_pts.append((QPointF(st["x"], y_lat), med_l, unc_c > 0))
 
-        # Cienka, czysta linia prędkości (1.5 px) po medianach przedziałów
+        if len(lat_pts) >= 2:
+            for i in range(1, len(lat_pts)):
+                p1, l1, u1 = lat_pts[i - 1]
+                p2, l2, u2 = lat_pts[i]
+                col = self._color_for_latency(max(l1, l2), u1 or u2)
+                col.setAlpha(140)
+                painter.setPen(QPen(col, 1.2))
+                painter.drawLine(p1, p2)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        for pt, med_l, is_unc in lat_pts:
+            if not is_unc and med_l < self.thresholds[2]:
+                continue
+            c = self._color_for_latency(med_l, is_unc)
+            c.setAlpha(220 if is_unc else 175)
+            painter.setBrush(c)
+            painter.drawEllipse(pt, 2.8 if is_unc else 1.8, 2.8 if is_unc else 1.8)
+
+        # Jedna główna linia prędkości po medianach kubełków
         curve_pts: list[tuple[QPointF, dict[str, Any]]] = []
         for b_idx in spd_indices:
             st = bin_stats[b_idx]
@@ -272,27 +291,31 @@ class LatencyPlotCanvas(QWidget):
             curve_pts.append((QPointF(st["x"], y_spd), st))
 
         if len(curve_pts) >= 2:
-            spd_pen = QPen(QColor("#38bdf8"), 1.5)
+            spd_pen = QPen(QColor("#38bdf8"), 1.8)
             painter.setPen(spd_pen)
             for i in range(1, len(curve_pts)):
                 painter.drawLine(curve_pts[i - 1][0], curve_pts[i][0])
 
-        # Wyraźne punkty anomalii (6–7 px)
+        # Wyraźne markery wyłącznie dla nietypowych zdarzeń i tendencji
         for pt, st in curve_pts:
             anom = st["anomaly"]
             if not anom:
                 continue
             if anom == "unc":
                 col = QColor("#ef4444")
+                radius = 4.2
             elif anom == "suspect_run":
                 col = QColor("#f97316")
+                radius = 3.8
             elif anom == "access_issue":
                 col = QColor("#c084fc")
+                radius = 3.6
             else:
                 col = QColor("#eab308")
-            painter.setPen(QPen(QColor("#0f172a"), 1.0))
+                radius = 3.4
+            painter.setPen(QPen(QColor("#0f172a"), 1.1))
             painter.setBrush(col)
-            painter.drawEllipse(pt, 3.3, 3.3)
+            painter.drawEllipse(pt, radius, radius)
 
 
 class ChartTab(QWidget):
