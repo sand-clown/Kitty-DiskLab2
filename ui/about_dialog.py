@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from PySide6.QtCore import Qt
+import os
+import shutil
+import subprocess
+from PySide6.QtCore import Qt, QUrl
 
 from version import APP_VERSION
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -30,6 +33,42 @@ def load_app_icon() -> QIcon:
 
 
 class AboutDialog(QDialog):
+    @staticmethod
+    def _open_external_link(raw_url: str) -> bool:
+        url_str = str(raw_url or "").strip()
+        if not url_str:
+            return False
+        qurl = QUrl(url_str)
+        if os.geteuid() != 0 and QDesktopServices.openUrl(qurl):
+            return True
+        xdg = shutil.which("xdg-open")
+        if not xdg:
+            return bool(QDesktopServices.openUrl(qurl))
+        try:
+            sudo_user = os.environ.get("SUDO_USER")
+            uid = os.environ.get("SUDO_UID")
+            if os.geteuid() == 0 and sudo_user and sudo_user != "root":
+                env = os.environ.copy()
+                if uid and uid.isdigit():
+                    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+                subprocess.Popen(
+                    ["runuser", "-u", sudo_user, "--", xdg, url_str],
+                    env=env,
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return True
+            subprocess.Popen(
+                [xdg, url_str],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            return bool(QDesktopServices.openUrl(qurl))
+
     def __init__(self, lang: str = "pl", parent=None) -> None:
         super().__init__(parent)
         self.lang = (lang or "pl").lower()
@@ -96,7 +135,8 @@ class AboutDialog(QDialog):
         lbl_info = QLabel(info_text)
         lbl_info.setTextFormat(Qt.TextFormat.RichText)
         lbl_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        lbl_info.setOpenExternalLinks(True)
+        lbl_info.setOpenExternalLinks(False)
+        lbl_info.linkActivated.connect(self._open_external_link)
         lbl_info.setWordWrap(True)
         notes_text = (
             "<b>Co nowego w v1.1.2:</b> skok po błędach odczytu/UNC do kolejnej granicy 1 MiB, "
