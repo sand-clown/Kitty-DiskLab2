@@ -303,9 +303,19 @@ def _extract_smart_highlights(snap: dict[str, Any]) -> dict[str, Any]:
         "wear_leveling",
         "reallocated_sector_ct",
         "reallocated_sectors",
+        "udma_crc_error_count",
+        "num_err_log_entries",
+        "error_log_entries",
+        "reasons",
+        "rotation_rate",
         "current_pending_sector",
         "pending_sectors",
         "media_errors",
+        "offline_uncorrectable",
+        "udma_crc_error_count",
+        "num_err_log_entries",
+        "error_log_entries",
+        "reasons",
         "health",
         "health_status",
         "status",
@@ -942,13 +952,128 @@ class ScanSummaryDialog(QDialog):
             "endurance_estimate": f"{est_label} — {est_detail}",
         }
         return _enrich_report_from_snap(_raw_report, snap)
+    @staticmethod
+    def _classify_report_signals(*args, **kwargs):
+        d = kwargs.get("data") or kwargs.get("report") or kwargs.get("snapshot") or (args[0] if args else {})
+        if not isinstance(d, dict): d = {}
+        hi = d.get("smart_highlights") if isinstance(d.get("smart_highlights"), dict) else {}
+        sm = d.get("smart") if isinstance(d.get("smart"), dict) else {}
+        cnt = (d.get("sections") or {}).get("counts") if isinstance((d.get("sections") or {}).get("counts"), dict) else {}
+        prof = str(d.get("profile") or d.get("connection") or d.get("interface") or "").strip()
+        lang = str(d.get("lang") or d.get("language") or "en").lower()
+        def _key(t):
+            low = " ".join((t or "").lower().split())
+            return "udma_crc_199" if ("udma crc" in low or "id 199" in low) else low
+        def _push(out, seen, msg):
+            txt = (msg or "").strip()
+            if txt and _key(txt) not in seen:
+                seen.add(_key(txt)); out.append(txt)
+        surf, ata, smart_deg, conn = [], [], [], []
+        s_surf, s_ata, s_smart, s_conn = set(), set(), set(), set()
+        if int(cnt.get("UNC") or 0) > 0: _push(surf, s_surf, f"UNC: {int(cnt['UNC'])}")
+        if int(cnt.get("SLOW") or 0) > 0: _push(surf, s_surf, f"SLOW: {int(cnt['SLOW'])}")
+        n_err = hi.get("num_err_log_entries") if hi.get("num_err_log_entries") is not None else sm.get("num_err_log_entries")
+        e_list = hi.get("error_log_entries") or sm.get("error_log_entries") or []
+        if n_err: _push(ata, s_ata, f"Licznik błędów w dzienniku S.M.A.R.T.: {n_err}" if lang.startswith("pl") else f"S.M.A.R.T. error log counter: {n_err}")
+        if isinstance(e_list, (list, tuple)) and e_list:
+            u_cnt = sum(1 for x in e_list if "unc" in str(x).lower())
+            msg_e = (f"Wpisy błędów w dzienniku S.M.A.R.T.: {len(e_list)} (w tym UNC: {u_cnt})" if u_cnt else f"Wpisy błędów w dzienniku S.M.A.R.T.: {len(e_list)}") if lang.startswith("pl") else (f"S.M.A.R.T. error log entries: {len(e_list)} (including UNC: {u_cnt})" if u_cnt else f"S.M.A.R.T. error log entries: {len(e_list)}")
+            _push(ata, s_ata, msg_e)
+        st = hi.get("health_status") or sm.get("health_status")
+        sc = hi.get("health_score") if hi.get("health_score") is not None else sm.get("health_score")
+        rl = hi.get("reallocated_sector_ct") if hi.get("reallocated_sector_ct") is not None else sm.get("reallocated_sector_ct")
+        cr = hi.get("udma_crc_error_count") if hi.get("udma_crc_error_count") is not None else sm.get("udma_crc_error_count")
+        if st and str(st).upper() not in ("HEALTHY", "GOOD", "OK", "PASSED"): _push(smart_deg, s_smart, f"Status S.M.A.R.T.: {st}" if lang.startswith("pl") else f"S.M.A.R.T. status: {st}")
+        if sc is not None and int(sc) < 90: _push(smart_deg, s_smart, f"Obniżony wynik S.M.A.R.T.: {int(sc)}/100" if lang.startswith("pl") else f"Reduced S.M.A.R.T. score: {int(sc)}/100")
+        if rl and int(rl) > 0: _push(smart_deg, s_smart, f"Realokowane sektory (ID 5): {int(rl)}" if lang.startswith("pl") else f"Reallocated sectors (ID 5): {int(rl)}")
+        if cr and int(cr) > 0: _push(conn, s_conn, f"Błędy UDMA CRC (ID 199): {int(cr)}" if lang.startswith("pl") else f"UDMA CRC errors (ID 199): {int(cr)}")
+        for r in (hi.get("reasons") or sm.get("reasons") or []):
+            rt = str(r or "").strip()
+            if not rt: continue
+            rl_low = rt.lower()
+            if any(m in rl_low for m in ("ata error log", "dzienniku błędów ata", "wpisy w dzienniku błędów ata")): _push(ata, s_ata, rt)
+            elif any(m in rl_low for m in ("udma crc", "id 199")): _push(conn, s_conn, rt)
+            else: _push(smart_deg, s_smart, rt)
+        if "usb" in prof.lower() and conn: _push(conn, s_conn, "Połączenie przez USB / adapter zewnętrzny (możliwy wpływ przewodu, portu lub mostka)" if lang.startswith("pl") else "USB / external bridge connection (cable, port, or bridge may affect transfers)")
+        crit = bool(surf or smart_deg or any("unc" in x.lower() for x in ata))
+        warn = bool(ata or conn)
+        verd = "CRITICAL" if crit else ("WARNING" if warn else "HEALTHY")
+        return {"verdict": verd, "surface_issues": surf, "ata_log_issues": ata, "smart_degradation_issues": smart_deg, "connection_issues": conn}
+
+
+    def _classify_report_signals(r, smart, unc_n, slow_n, is_pl=True):
+        surface, ata_log, smart_deg, connection = [], [], [], []
+        s_surf, s_ata, s_smart, s_conn = set(), set(), set(), set()
+        def _norm(txt):
+            low = " ".join(str(txt or "").lower().split())
+            if "udma crc" in low or "id 199" in low or "crc" in low:
+                return "crc_199"
+            if "reallocated" in low or "realokowane" in low or "id 5" in low:
+                return "realloc_5"
+            if ("error log" in low or "dzienniku" in low or "wpisy" in low) and "ata_err_log_done" not in low:
+                return "ata_err_log"
+            if "błędy w dzienniku ata" in low or "dzienniku błędów ata" in low or "ata error log" in low or "dzienniku s.m.a.r.t." in low:
+                return "ata_err_log"
+            return low
+        def _push(bucket, seen, txt):
+            s = str(txt or "").strip()
+            if not s: return
+            k = _norm(s)
+            if k not in seen:
+                seen.add(k); bucket.append(s)
+        if unc_n > 0:
+            _push(surface, s_surf, f"Błędy odczytu UNC podczas skanu powierzchni: {unc_n}" if is_pl else f"Surface scan UNC read errors: {unc_n}")
+        if slow_n > 0:
+            _push(surface, s_surf, f"Wolniejsze odczyty w próbkach skanu: {slow_n}" if is_pl else f"Slower read samples during scan: {slow_n}")
+        err_entries = smart.get("error_log_entries")
+        err_list = [str(x) for x in err_entries] if isinstance(err_entries, list) else []
+        num_err = smart.get("num_err_log_entries")
+        if isinstance(num_err, (int, float)) and int(num_err) > 0:
+            _push(ata_log, s_ata, f"Licznik błędów w dzienniku S.M.A.R.T.: {int(num_err)}" if is_pl else f"S.M.A.R.T. error log counter: {int(num_err)}")
+        if err_list:
+            unc_in_log = sum(1 for item in err_list if "UNC" in item.upper())
+            msg = f"Wpisy błędów w dzienniku S.M.A.R.T.: {len(err_list)}" if is_pl else f"S.M.A.R.T. error log entries: {len(err_list)}"
+            if unc_in_log:
+                msg += f" (w tym UNC: {unc_in_log})" if is_pl else f" (including UNC: {unc_in_log})"
+            _push(ata_log, s_ata, msg)
+        status_raw = str(smart.get("health_status") or smart.get("status") or "").upper()
+        score_val = smart.get("health_score") if smart.get("health_score") is not None else smart.get("score")
+        if status_raw in ("FAILED", "CRITICAL", "WARNING"):
+            _push(smart_deg, s_smart, f"Status S.M.A.R.T.: {status_raw}" if is_pl else f"S.M.A.R.T. status: {status_raw}")
+        if isinstance(score_val, (int, float)) and score_val < 80:
+            _push(smart_deg, s_smart, f"Obniżony wynik S.M.A.R.T.: {score_val}/100" if is_pl else f"Reduced S.M.A.R.T. score: {score_val}/100")
+        for k, lpl, len_ in (("reallocated_sector_ct", "Realokowane sektory (ID 5)", "Reallocated sectors (ID 5)"), ("reallocated_sectors", "Realokowane sektory", "Reallocated sectors"), ("current_pending_sector", "Sektory oczekujące (ID 197)", "Pending sectors (ID 197)"), ("pending_sectors", "Sektory oczekujące", "Pending sectors"), ("offline_uncorrectable", "Błędy niepoprawialne Offline (ID 198)", "Offline uncorrectable (ID 198)"), ("media_errors", "Błędy nośnika (Media Errors)", "Media errors")):
+            val = smart.get(k)
+            if isinstance(val, (int, float)) and val > 0:
+                _push(smart_deg, s_smart, f"{lpl if is_pl else len_}: {int(val)}")
+        reasons = smart.get("reasons")
+        if isinstance(reasons, list):
+            for item in reasons:
+                txt = str(item).strip()
+                if not txt: continue
+                low = txt.lower()
+                if any(tok in low for tok in ("ata error log", "dzienniku błędów ata", "wpisy w dzienniku błędów ata", "error log")): _push(ata_log, s_ata, txt)
+                elif any(tok in low for tok in ("crc", "udma", "usb", "interfejs", "bridge", "link")): _push(connection, s_conn, txt)
+                elif "wszystkie parametry" not in low and "all ok" not in low: _push(smart_deg, s_smart, txt)
+        profile_txt = str(r.get("profile") or "")
+        for ck, lpl, len_ in (("udma_crc_error_count", "Błędy UDMA CRC (ID 199)", "UDMA CRC errors (ID 199)"), ("multi_zone_error_rate", "Błędy wielostrefowe (ID 200)", "Multi-zone error rate (ID 200)")):
+            cval = smart.get(ck)
+            if isinstance(cval, (int, float)) and cval > 0:
+                _push(connection, s_conn, f"{lpl if is_pl else len_}: {int(cval)}")
+        if "USB" in profile_txt.upper() and (connection or slow_n > 0 or ata_log):
+            _push(connection, s_conn, "Połączenie przez USB / adapter zewnętrzny (możliwy wpływ przewodu, portu lub mostka)" if is_pl else "USB / external bridge connection (cable, port, or bridge may affect transfers)")
+        is_critical = unc_n > 0 or status_raw in ("CRITICAL", "FAILED") or (isinstance(score_val, (int, float)) and score_val < 45) or (bool(smart_deg) and bool(ata_log))
+        has_any_issue = bool(surface or ata_log or smart_deg or connection)
+        code = "CRITICAL" if is_critical else ("WARNING" if has_any_issue else "HEALTHY")
+        return {"code": code, "verdict": code, "surface": surface, "ata_log": ata_log, "smart_deg": smart_deg, "connection": connection}
+
 
 
     def _format_readable_report(self, r: dict[str, Any] | None = None) -> str:
         r = r if isinstance(r, dict) else (getattr(self, "report_data", None) or {})
         tr_obj = getattr(self, "tr", None)
         tr_lang = getattr(tr_obj, "lang", None) if (tr_obj is not None and not callable(tr_obj)) else None
-        raw_lang = getattr(self, "_lang", None) or tr_lang or r.get("lang") or "pl"
+        raw_lang = getattr(self, "lang", None) or getattr(self, "_lang", None) or tr_lang or r.get("lang") or "pl"
         is_pl = str(raw_lang).lower().startswith("pl")
         sec = r.get("sections") or {}
         spd = sec.get("speed_mbs") or {"min": 0.0, "avg": 0.0, "max": 0.0}
@@ -963,15 +1088,18 @@ class ScanSummaryDialog(QDialog):
         smart = r.get("smart_highlights") or {}
         proto_up = str(smart.get("protocol") or "").upper()
         profile_txt = str(r.get("profile") or "")
-        is_ssd = "NVME" in proto_up or "SSD" in profile_txt.upper()
+        model_up = f"{r.get('model') or ''} {smart.get('model') or ''}".upper()
+        _rpm = smart.get("rotation_rate")
+        _wear_d = smart.get("ssd_wear_estimate") if isinstance(smart.get("ssd_wear_estimate"), dict) else {}
+        _has_wear_sig = (smart.get("percentage_used") is not None) or (smart.get("wear_percent") is not None) or (_wear_d.get("written_tb") is not None)
+        _ssd_tok = any(tok in f"{proto_up} {model_up}" for tok in ("NVME", "SSD", "SN770", "M.2")) or _has_wear_sig
+        _hdd_tok = (isinstance(_rpm, (int, float)) and _rpm > 0) or ("HDD" in model_up)
+        is_ssd = bool(_ssd_tok and not (_hdd_tok and "NVME" not in proto_up))
 
-        smart_clean = {k: v for k, v in smart.items() if k != "ssd_wear_estimate"}
-        if is_ssd and isinstance(smart.get("ssd_wear_estimate"), dict):
-            smart_clean["ssd_wear_estimate"] = smart["ssd_wear_estimate"]
-
-        import json
-        smart_txt = json.dumps(smart_clean, ensure_ascii=False, indent=2)
-
+        slow_n = int(cnt.get("SLOW", 0))
+        unc_n = int(cnt.get("UNC", 0))
+        ok_n = int(cnt.get("OK", 0))
+        tot_n = int(r.get("samples_total", ok_n + slow_n + unc_n))
         if is_pl:
             status_raw = str(smart.get("health_status") or smart.get("status") or "").upper()
             verdict_pl = (
@@ -1025,21 +1153,40 @@ class ScanSummaryDialog(QDialog):
                 ]
                 recs_numbered = "\n".join(default_recs)
 
-            wear_extra = ""
-            if is_ssd and isinstance(smart.get("ssd_wear_estimate"), dict):
-                w = smart["ssd_wear_estimate"]
-                wear_extra = (
-                    f"\n- Szacunkowe zużycie SSD: {w.get('estimated_wear_pct')}% "
-                    f"(pozostało {w.get('remaining_life_pct')}%, orientacyjny budżet ~{w.get('estimated_tbw_budget')} TB)."
-                )
+            _has_m_pl = any(smart.get(k) is not None for k in ("health_score", "score", "power_on_hours", "percentage_used", "wear_percent", "temp_c", "temperature"))
 
-            rekomendacja_txt = (
-                "DYSK MOŻE BYĆ NADAL UŻYTKOWANY"
-                if unc_n == 0
-                else "ZALECANA ARCHIWIZACJA DANYCH I WYMIANA NOŚNIKA"
-            )
+            _st_pl = str(smart.get("health_status") or smart.get("status") or "OK").upper()
+            _sc_pl = smart.get("health_score") if smart.get("health_score") is not None else smart.get("score")
+            _sc_txt_pl = f"{_sc_pl}/100" if isinstance(_sc_pl, (int, float)) else str(r.get("smart_score_str") or "-")
+            _sig_pl = ScanSummaryDialog._classify_report_signals(r, smart, unc_n=unc_n, slow_n=slow_n, is_pl=True)
+            _is_u_pl = "USB" in profile_txt.upper() or "USB" in proto_up
+            _est_pl, _act_pl = _build_action_and_estimate(True, _sig_pl["code"], is_ssd, _is_u_pl, unc_n, slow_n, _has_m_pl, _sig_pl)
+            wear_extra = f"\n- Zużycie i czas pracy: {_est_pl}"
+            if _sig_pl["code"] == "CRITICAL":
+                verdict_pl = "KRYTYCZNY / BŁĘDY"
+                rekomendacja_txt = "ZALECANA ARCHIWIZACJA DANYCH I WYMIANA NOŚNIKA"
+            elif _sig_pl["code"] == "WARNING":
+                verdict_pl = "WYMAGA UWAGI"
+                rekomendacja_txt = "KONTROLA, KOPIA ZAPASOWA I EWENTUALNA WYMIANA"
+            else:
+                verdict_pl = "DOBRY"
+                rekomendacja_txt = "DYSK MOŻE BYĆ NADAL UŻYTKOWANY"
+            _cat_pl = "\n".join([
+                f"- Powierzchnia (skan): {", ".join(_sig_pl["surface"]) if _sig_pl["surface"] else "brak błędów/spowolnień"}",
+                f"- Dziennik ATA: {", ".join(_sig_pl["ata_log"]) if _sig_pl["ata_log"] else "brak zarejestrowanych błędów"}",
+                f"- Degradacja S.M.A.R.T.: {", ".join(_sig_pl["smart_deg"]) if _sig_pl["smart_deg"] else "brak oznak degradacji"}",
+                f"- Komunikacja i połączenie: {", ".join(_sig_pl["connection"]) if _sig_pl["connection"] else "brak sygnałów problemów z łączem"}",
+            ])
 
             return (
+                f"PODSUMOWANIE DLA UŻYTKOWNIKA\n"
+                f"Werdykt: {verdict_pl} | S.M.A.R.T.: {_sc_txt_pl} ({_st_pl})\n"
+                f"Dysk: {r.get('model') or r.get('device')} | Pojemność: {cap_str} | Rodzaj: {kind_str} | Połączenie: {conn_str} | Temp.: {temp_str}\n"
+                f"Co zrobić teraz: {_act_pl}\n"
+                f"Kategorie diagnostyczne:\n{_cat_pl}\n\n"
+                f"============================================================\n"
+                f"SZCZEGÓŁY TECHNICZNE\n"
+                f"============================================================\n"
                 f"RAPORT STANU DYSKU\n"
                 f"Wynik diagnostyki: {verdict_pl}\n"
                 f"Badany dysk: {r.get('model') or r.get('device')}\n"
@@ -1056,7 +1203,6 @@ class ScanSummaryDialog(QDialog):
                 f"- Temperatura pracy: {temp_str}.\n"
                 f"{slow_bullet}\n"
                 f"- Rodzaj nośnika: {kind_str}; połączenie: {conn_str}.\n"
-                f"- Szczegóły S.M.A.R.T.:\n{smart_txt}\n\n"
                 f"[2. DANE Z CZASU SKANOWANIA]\n"
                 f"Tryb skanowania: {r.get('scan_mode')}\n"
                 f"Rozmiar bloku: {r.get('block_size_bytes')} B\n"
@@ -1087,7 +1233,33 @@ class ScanSummaryDialog(QDialog):
                 f"Ocena dotyczy wyłącznie danych zebranych podczas badania i nie stanowi gwarancji dalszej bezawaryjnej pracy urządzenia."
             )
 
+        _st_en = str(smart.get("health_status") or smart.get("status") or "OK").upper()
+        _sc_en = smart.get("health_score") if smart.get("health_score") is not None else smart.get("score")
+        _sc_txt_en = f"{_sc_en}/100" if isinstance(_sc_en, (int, float)) else "n/a"
+        _unc_en = int(cnt.get("UNC", 0) or 0)
+        _slow_en = int(cnt.get("SLOW", 0) or 0)
+        _sig_en = ScanSummaryDialog._classify_report_signals(r, smart, unc_n=_unc_en, slow_n=_slow_en, is_pl=False)
+        _verdict_en = str(_sig_en.get("verdict") or _sig_en.get("code") or "UNKNOWN")
+        _has_m_en = any(smart.get(k) is not None for k in ("health_score", "score", "power_on_hours", "percentage_used", "wear_percent", "temp_c", "temperature"))
+        _is_u_en = "USB" in profile_txt.upper() or "USB" in proto_up
+        _est_en, _act_en = _build_action_and_estimate(False, _sig_en["code"], is_ssd, _is_u_en, _unc_en, _slow_en, _has_m_en, _sig_en)
+        _cat_en = "\n".join([
+            f"- Surface scan: {", ".join(_sig_en["surface"]) if _sig_en["surface"] else "no errors or slowdowns"}",
+            f"- ATA error log: {", ".join(_sig_en["ata_log"]) if _sig_en["ata_log"] else "no logged errors"}",
+            f"- S.M.A.R.T. degradation: {", ".join(_sig_en["smart_deg"]) if _sig_en["smart_deg"] else "no degradation signs"}",
+            f"- Communication & link: {", ".join(_sig_en["connection"]) if _sig_en["connection"] else "no link issues"}",
+        ])
+
         return (
+            f"USER SUMMARY\n"
+            f"Verdict: {_verdict_en} | S.M.A.R.T.: {_sc_txt_en} ({_st_en})\n"
+            f"Drive: {r.get('model') or r.get('device')} | Mode: {r.get('scan_mode')} | Block: {r.get('block_size_bytes')} B | Duration: {dur_str}\n"
+            f"Next step: {_act_en}\n"
+            f"Wear & runtime: {_est_en}\n"
+            f"Diagnostic categories:\n{_cat_en}\n\n"
+            f"============================================================\n"
+            f"TECHNICAL DETAILS\n"
+            f"============================================================\n"
             f"Program: {r['app']} v{r['version']} | Date: {r['generated_at']}\n"
             f"Device: {r['device']} | Model: {r['model']} | S/N: {r['serial']}\n"
             f"Mode: {r['scan_mode']} | Block: {r['block_size_bytes']} B | Duration: {dur_str}\n\n"
@@ -1101,7 +1273,6 @@ class ScanSummaryDialog(QDialog):
             f"[4. RECOMMENDATIONS]\n" + "\n".join(f"- {x}" for x in (r.get("recommendations") or [])) + "\n\n"
             f"[5. RELIABILITY ESTIMATE]\n"
             f"{sec.get('uptime_estimate', {}).get('label', '')} — {sec.get('uptime_estimate', {}).get('detail', '')}\n\n"
-            f"S.M.A.R.T.:\n{smart_txt}"
         )
 
     def _save_json(self) -> None:
@@ -1137,3 +1308,29 @@ class ScanSummaryDialog(QDialog):
             "Zapisano" if self.lang == "pl" else "Saved",
             f"{out_path}",
         )
+
+def _build_action_and_estimate(is_pl, code, is_ssd, is_usb, unc_n, slow_n, has_metrics, sig):
+    if code == "HEALTHY" and unc_n == 0 and has_metrics:
+        est = "Odczyt S.M.A.R.T. i powierzchni spójny — szacowanie zużycia/czasu pracy oparte na aktualnych danych." if is_pl else "S.M.A.R.T. and surface readings consistent — wear/runtime estimate based on current data."
+    elif unc_n > 0:
+        est = "Brak wiarygodnego oszacowania zużycia i czasu działania — wykryto błędy odczytu UNC." if is_pl else "Wear and runtime estimate unreliable — UNC read errors detected."
+    elif not has_metrics:
+        est = "Brak wiarygodnego oszacowania zużycia i czasu działania — brak pełnych danych S.M.A.R.T." if is_pl else "Wear and runtime estimate unavailable — incomplete S.M.A.R.T. telemetry."
+    else:
+        est = "Oszacowanie zużycia i czasu działania ograniczone przez aktywne ostrzeżenia lub odchylenia." if is_pl else "Wear and runtime estimate limited by active warnings or deviations."
+    dev = "SSD/NVMe" if is_ssd else "HDD"
+    lnk_pl = "mostka lub portu USB" if is_usb else "bezpośredniego złącza"
+    lnk_en = "USB bridge/port" if is_usb else "direct link"
+    if code == "CRITICAL" or unc_n > 0 or sig.get("ata_log"):
+        _usb_hint = bool(is_usb and (sig.get("connection") or slow_n > 0))
+        tail = (" Zweryfikuj także kabel/port/mostek USB." if _usb_hint else "") if is_pl else (" Also check USB cable/port/bridge." if _usb_hint else "")
+        adv = (f"Natychmiast zrób kopię danych z {dev} i zaplanuj wymianę." + tail) if is_pl else (f"Back up critical data from {dev} now and plan replacement." + tail)
+    elif code == "WARNING" or sig.get("connection") or slow_n > 0 or sig.get("smart_deg"):
+        if sig.get("connection") or (is_usb and slow_n > 0):
+            adv = f"Sprawdź przewód, port i {lnk_pl} dla {dev} oraz powtórz test." if is_pl else f"Check cable, port, and {lnk_en} for {dev} and re-run check."
+        else:
+            adv = f"Zrób kopię danych i obserwuj parametry S.M.A.R.T. oraz czasy odczytu {dev}." if is_pl else f"Back up data and monitor S.M.A.R.T. attributes and read latency on {dev}."
+    else:
+        adv = f"{dev} ({lnk_pl}) bez błędów — utrzymuj regularne kopie zapasowe i okresowe testy." if is_pl else f"{dev} ({lnk_en}) with no errors — keep regular backups and periodic checks."
+    return est, adv
+

@@ -246,6 +246,7 @@ class DirectIoScanner:
 
             # Zegar i prędkość startują dopiero po zakończeniu rozgrzewania, na początku skanu.
             t_start_ns = time.perf_counter_ns()
+            measured_bytes = 0
             scan_started_epoch = time.time()
             if hasattr(self.store, "set_scan_timing"):
                 try:
@@ -303,11 +304,10 @@ class DirectIoScanner:
                         failed = True
                         bytes_read = 0
                 except OSError as exc:
-                    if exc.errno in (errno.EIO, errno.EFAULT, errno.ENODATA, errno.ENOMEDIUM):
-                        failed = True
-                        bytes_read = 0
-                    else:
+                    if exc.errno == errno.EBADF:
                         raise
+                    failed = True
+                    bytes_read = 0
                 t1_ns = time.perf_counter_ns()
 
                 elapsed_ns = max(1, t1_ns - t0_ns)
@@ -331,8 +331,18 @@ class DirectIoScanner:
                 if random_offsets is not None:
                     rand_pos += 1
                     self._resume_offset = random_offsets[rand_pos] if rand_pos < len(random_offsets) else end_offset
-                else:
-                    offset += read_len
+                if not failed and bytes_read:
+                    measured_bytes += int(bytes_read)
+                if random_offsets is None:
+                    if failed:
+                        step_1m = 1024 * 1024
+                        rel = max(0, offset - start_offset)
+                        next_rel = ((rel // step_1m) + 1) * step_1m
+                        next_off = start_offset + next_rel
+                        next_off = ((next_off + align - 1) // align) * align
+                        offset = min(end_offset, max(offset + max(align, read_len), next_off))
+                    else:
+                        offset += read_len
                     self._resume_offset = offset
 
                 is_done_now = (
@@ -350,7 +360,7 @@ class DirectIoScanner:
                         span_ref = max(1, scan_span)
                     pct = min(100.0, max(0.0, (done_bytes / span_ref) * 100.0))
                     elapsed_total_s = max(1e-6, (time.perf_counter_ns() - t_start_ns) / 1_000_000_000.0)
-                    speed_bps = done_bytes / elapsed_total_s
+                    speed_bps = measured_bytes / elapsed_total_s
                     eta_s = (max(0, span_ref - done_bytes) / speed_bps) if speed_bps > 0 else 0.0
                     still_running = (not is_done_now) and (not self._stop_event.is_set())
 

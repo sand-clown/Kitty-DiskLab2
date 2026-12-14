@@ -32,7 +32,9 @@ def fetch_smart_output(
     timeout: int = 15,
     tr: Translator | None = None,
 ) -> SmartFetchOutput:
-    cmd = ["smartctl", "-a", "-j", device_path]
+    import shutil, os
+    _smartctl_bin = shutil.which("smartctl") or next((c for c in ("/usr/sbin/smartctl", "/sbin/smartctl") if os.path.isfile(c) and os.access(c, os.X_OK)), "smartctl")
+    cmd = [_smartctl_bin, "-a", "-j", device_path]
     if use_sudo:
         cmd = ["sudo", "-n", *cmd]
 

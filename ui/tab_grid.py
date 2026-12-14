@@ -216,6 +216,18 @@ class GridTab(QWidget):
         self._eta_last_scan_start: float | None = None
         self._eta_stabilized: bool = False
         self._eta_prev_running: bool = False
+        self._acc_cursor = 0
+        self._acc_thresholds = None
+        self._acc_sum_lat = 0.0
+        self._acc_sum_speed = 0.0
+        self._acc_speed_count = 0
+        self._acc_min_speed = 0.0
+        self._acc_min_tail_speed = None
+        self._acc_first_speed = None
+        self._acc_max_speed = 0.0
+        self._acc_unc_cnt = 0
+        self._acc_slow_cnt = 0
+        self._acc_buckets = [0] * 6
 
 
         layout = QVBoxLayout(self)
@@ -342,17 +354,67 @@ class GridTab(QWidget):
         vbar.setValue(vbar.maximum())
         QTimer.singleShot(0, lambda: vbar.setValue(vbar.maximum()) if self.chk_autoscroll.isChecked() else None)
 
+    def _reset_stats_acc(self) -> None:
+        self._acc_cursor = 0
+        self._acc_thresholds = None
+        self._acc_sum_lat = 0.0
+        self._acc_sum_speed = 0.0
+        self._acc_speed_count = 0
+        self._acc_min_speed = 0.0
+        self._acc_min_tail_speed = None
+        self._acc_first_speed = None
+        self._acc_max_speed = 0.0
+        self._acc_unc_cnt = 0
+        self._acc_slow_cnt = 0
+        self._acc_buckets = [0] * 6
+
+    def _sync_stats_acc(self, samples: list[ScanSample], thresholds: tuple[float, float, float, float]) -> None:
+        n = len(samples)
+        if n < self._acc_cursor or self._acc_thresholds != thresholds:
+            self._reset_stats_acc()
+            self._acc_thresholds = thresholds
+        if n == 0 or self._acc_cursor >= n:
+            return
+        t1, t2, t3, t4 = thresholds
+        for idx in range(self._acc_cursor, n):
+            it = samples[idx]
+            lat = float(getattr(it, "latency_ms", 0.0) or 0.0)
+            spd = float(it.throughput_mbs) if hasattr(it, "throughput_mbs") else -1.0
+            st = getattr(it, "status", "OK")
+            self._acc_sum_lat += lat
+            if spd >= 0.0:
+                if self._acc_speed_count == 0:
+                    self._acc_first_speed = spd
+                    self._acc_max_speed = spd
+                else:
+                    tail = self._acc_min_tail_speed
+                    if tail is None or spd < tail:
+                        self._acc_min_tail_speed = spd
+                    if spd > self._acc_max_speed:
+                        self._acc_max_speed = spd
+                self._acc_sum_speed += spd
+                self._acc_speed_count += 1
+            if st == "UNC":
+                self._acc_unc_cnt += 1
+                self._acc_buckets[5] += 1
+            else:
+                if lat > t3:
+                    self._acc_slow_cnt += 1
+                if lat <= t1: self._acc_buckets[0] += 1
+                elif lat <= t2: self._acc_buckets[1] += 1
+                elif lat <= t3: self._acc_buckets[2] += 1
+                elif lat <= t4: self._acc_buckets[3] += 1
+                else: self._acc_buckets[4] += 1
+        if self._acc_speed_count == 0: self._acc_min_speed = 0.0
+        elif self._acc_min_tail_speed is not None: self._acc_min_speed = self._acc_min_tail_speed
+        else: self._acc_min_speed = self._acc_first_speed or 0.0
+        self._acc_cursor = n
     def _update_speed_and_legend(self, snap: dict[str, Any], samples: list[ScanSample]) -> None:
         is_pl = self.tr.lang == "pl"
-        if samples:
-            speeds = [float(s.throughput_mbs) for s in samples if s.throughput_mbs >= 0]
-            min_pool = speeds[1:] if len(speeds) > 1 else speeds
-            if speeds:
-                s_min = min(min_pool)
-                s_max = max(speeds)
-                s_avg = sum(speeds) / len(speeds)
-            else:
-                s_min = s_max = s_avg = 0.0
+        _thr = scaled_latency_thresholds(block_size=int(snap.get("block_size") or 65536), slow_threshold_ms=float(snap.get("slow_threshold_ms") or 0.0))
+        self._sync_stats_acc(samples, _thr)
+        if self._acc_speed_count > 0:
+            s_min, s_max, s_avg = self._acc_min_speed, self._acc_max_speed, self._acc_sum_speed / self._acc_speed_count
         else:
             s_min = s_max = s_avg = 0.0
 
@@ -382,22 +444,10 @@ class GridTab(QWidget):
         self.grid_canvas.thresholds = thresholds
         t1, t2, t3, t4 = thresholds
         labels = bucket_keys_for_thresholds(thresholds)
-        counts = [0] * len(labels)
-
-        for s in samples:
-            if s.status == "UNC":
-                counts[5] += 1
-            elif s.latency_ms <= t1:
-                counts[0] += 1
-            elif s.latency_ms <= t2:
-                counts[1] += 1
-            elif s.latency_ms <= t3:
-                counts[2] += 1
-            elif s.latency_ms <= t4:
-                counts[3] += 1
-            else:
-                counts[4] += 1
-
+        thresholds = _thr
+        self.grid_canvas.thresholds = thresholds
+        labels = bucket_keys_for_thresholds(thresholds)
+        counts = self._acc_buckets
         for (base_key, _color_hex), label_txt, cnt in zip(LEGEND_SPECS, labels, counts):
             lbl = self._legend_labels.get(base_key)
             if lbl is not None:
@@ -443,20 +493,15 @@ class GridTab(QWidget):
         start_txt = datetime.fromtimestamp(start_ts).strftime("%H:%M:%S") if (start_ts is not None and count > 0) else "--:--:--"
         elapsed_txt = self._fmt_duration(elapsed_sec) if count > 0 else "--:--:--"
 
+        self._sync_stats_acc(samples, thresholds)
         if count > 0:
-            avg_lat_ms = sum(float(s.latency_ms) for s in samples) / count
-            speeds = [float(s.throughput_mbs) for s in samples if s.throughput_mbs >= 0]
-            avg_speed = (sum(speeds) / len(speeds)) if speeds else 0.0
-            unc_cnt = sum(1 for s in samples if s.status == "UNC")
-            _t1, _t2, t3, t4 = thresholds
-            slow_cnt = sum(1 for s in samples if s.status != "UNC" and s.latency_ms > t3)
+            avg_lat_ms = self._acc_sum_lat / count
+            avg_speed = (self._acc_sum_speed / self._acc_speed_count) if self._acc_speed_count > 0 else 0.0
+            unc_cnt = self._acc_unc_cnt
+            slow_cnt = self._acc_slow_cnt
             slow_ratio = slow_cnt / count
         else:
-            avg_lat_ms = 0.0
-            avg_speed = 0.0
-            unc_cnt = 0
-            slow_ratio = 0.0
-
+            avg_lat_ms = avg_speed = 0.0; unc_cnt = slow_cnt = 0; slow_ratio = 0.0
         total_blocks = int(
             snap.get("total_blocks")
             or snap.get("estimated_blocks")
@@ -646,7 +691,7 @@ class GridTab(QWidget):
                 pos_str = f"{lba_val} B"
 
             avg_lat = (
-                sum(float(getattr(x, "latency_ms", 0.0) or 0.0) for x in samples) / len(samples)
+                (self._acc_sum_lat / len(samples)) if samples else 0.0
                 if samples
                 else 0.0
             )

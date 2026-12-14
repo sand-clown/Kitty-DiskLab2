@@ -420,6 +420,46 @@ def parse_and_assess_smart(
                 )
             )
 
+    ata_err_log = data.get("ata_smart_error_log")
+    if isinstance(ata_err_log, dict):
+        summary_obj = ata_err_log.get("summary") if isinstance(ata_err_log.get("summary"), dict) else {}
+        err_total = summary_obj.get("count")
+        if not isinstance(err_total, (int, float)):
+            err_total = ata_err_log.get("count")
+        log_table = ata_err_log.get("table") if isinstance(ata_err_log.get("table"), list) else []
+        unc_log_count = 0
+        for item in log_table:
+            if not isinstance(item, dict):
+                continue
+            err_num = item.get("error_number", "?")
+            err_type = str(item.get("type", {}).get("string") or item.get("type") or "")
+            err_desc = str(item.get("error_description") or item.get("sense_key") or item.get("status", {}).get("string") or "")
+            lba_raw = item.get("lba")
+            lba_val = lba_raw.get("value", 0) if isinstance(lba_raw, dict) else (lba_raw if lba_raw is not None else 0)
+            combined_txt = f"{err_type} {err_desc}".strip()
+            if "UNC" in combined_txt.upper() or "UNCORRECTABLE" in combined_txt.upper():
+                unc_log_count += 1
+            entry_line = f"#{err_num} | LBA:{lba_val} | {combined_txt or 'ATA error'}"
+            if len(error_log_entries) < 12 and entry_line not in error_log_entries:
+                error_log_entries.append(entry_line)
+        total_i = int(err_total) if isinstance(err_total, (int, float)) else len(log_table)
+        is_pl_lang = str(getattr(t, "lang", "pl")).lower().startswith("pl")
+        if total_i > 0:
+            penalty += 25 if unc_log_count > 0 else 10
+            msg = f"Wpisy w dzienniku błędów ATA: {total_i}" if is_pl_lang else f"ATA error log entries: {total_i}"
+            if unc_log_count > 0:
+                msg += f" (w tym UNC: {unc_log_count})" if is_pl_lang else f" (UNC: {unc_log_count})"
+            reasons.append(msg)
+
+    if "by_id" not in locals(): by_id = {}
+    if 199 in by_id:
+        crc_raw = by_id[199].get("raw", {}) if isinstance(by_id[199].get("raw"), dict) else {}
+        crc_val = crc_raw.get("value")
+        if isinstance(crc_val, (int, float)) and int(crc_val) > 0:
+            penalty += 10
+            is_pl_lang = str(getattr(t, "lang", "pl")).lower().startswith("pl")
+            reasons.append(f"Błędy UDMA CRC (ID 199): {int(crc_val)}" if is_pl_lang else f"UDMA CRC errors (ID 199): {int(crc_val)}")
+
     if temp_c is not None:
         if temp_c >= 75:
             penalty += 25
