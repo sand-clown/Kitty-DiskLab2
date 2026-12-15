@@ -1,3 +1,3 @@
 """Centralna wersja aplikacji Kitty-DiskLab2."""
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
