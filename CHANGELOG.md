@@ -8,6 +8,11 @@ All notable changes to Kitty-DiskLab2 are documented in this file.
 
 Wszystkie istotne zmiany w projekcie Kitty-DiskLab2 są dokumentowane w tym pliku.
 
+## [1.1.3] - 2026-12-15
+- Dodano moduł `macacz.py` jako wspólne źródło informacji o typie nośnika i warstwie połączenia.
+- Zintegrowano `macacz` z `device_profile.py`, `assessment.py` oraz `ui/summary_dialog.py`.
+- Przeniesiono testy raportu i przycisku podsumowania na `unittest` oraz dodano testy `macacz`.
+
 ## [1.1.1] - 2026-12-14
 
 ### Polski
