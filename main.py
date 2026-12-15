@@ -181,21 +181,20 @@ def main() -> int:
             dlg.txt_report.setPlainText(dlg._format_readable_report())
         dlg.exec()
         def _on_update_available(latest_tag: str, release_url: str) -> None:
-    msg = QMessageBox(window)
-    msg.setIcon(QMessageBox.Icon.Information)
-    msg.setWindowTitle(translator.t("app_title"))
-    msg.setTextFormat(Qt.TextFormat.RichText)
-    msg.setText(
-        f"Dostępna jest nowa wersja <b>{latest_tag}</b> (obecnie zainstalowana: v{APP_VERSION}).<br>"
-        f"<a href='{release_url}'>Otwórz stronę wydania na GitHubie</a>"
-    )
-    msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-    msg.exec()
+            msg = QMessageBox(window)
+            msg.setIcon(QMessageBox.Icon.Information)
+            msg.setWindowTitle(translator.t("app_title"))
+            msg.setTextFormat(Qt.TextFormat.RichText)
+            msg.setText(
+                f"Dostępna jest nowa wersja <b>{latest_tag}</b> (obecnie zainstalowana: v{APP_VERSION}).<br>"
+                f"<a href='{release_url}'>Otwórz stronę wydania na GitHubie</a>"
+            )
+            msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            msg.exec()
 
-notifier.update_available.connect(_on_update_available)
-start_background_update_check(notifier.update_available.emit)
-_sync_summary_button()
-
+        notifier.update_available.connect(_on_update_available)
+        start_background_update_check(notifier.update_available.emit)
+        _sync_summary_button()
     def _on_open_summary_for_device(dev_path: str) -> None:
         try:
             rep = _get_or_load_report(dev_path)
