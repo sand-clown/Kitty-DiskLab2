@@ -29,6 +29,9 @@ class _ScannerNotifier(QObject):
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in {"version", "devices", "inspect"}:
+        from cli import main as cli_main
+        return cli_main(sys.argv[1:])
     app = QApplication(sys.argv)
     qss_path = Path(__file__).parent / "ui" / "theme.qss"
     if qss_path.exists():
