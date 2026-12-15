@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Any
 
+import macacz
+
 from data_layer.models import HealthStatus, SmartAttributeRow, SmartReportData
 from i18n import Translator
 from smart_catalog import classify_ata_attribute, get_ata_attr_texts, get_nvme_attr_texts
@@ -23,16 +25,30 @@ def _format_hours(tr: Translator, hours: Any) -> str:
 
 
 
+def _resolve_macacz_dict(data: dict[str, Any], protocol: str = "", model: str = "") -> dict[str, Any]:
+    existing = data.get("macacz")
+    if isinstance(existing, dict) and existing.get("drive_type") in macacz.VALID_DRIVE_TYPES:
+        return existing
+
+    smart_payload = dict(data)
+    if protocol and not smart_payload.get("protocol"):
+        smart_payload["protocol"] = protocol
+    if model and not smart_payload.get("model"):
+        smart_payload["model"] = model
+
+    dev_hint = (
+        str(data.get("device") or data.get("device_path") or data.get("dev") or "").strip()
+        or "unknown"
+    )
+    info = macacz.inspect_device(dev_hint, smart_data=smart_payload, use_lsblk=False)
+    return info.to_dict()
+
+
 def _detect_drive_kind(data: dict[str, Any], protocol: str, model: str) -> str:
-    proto_u = protocol.upper()
-    if "NVME" in proto_u:
-        return "nvme"
-    model_l = model.lower()
-    if any(tok in model_l for tok in ("ssd", "nvme", "850 evo", "860 evo", "870 evo", "870 qvo", "sn770", "sn850", "wds")):
-        return "ssd"
-    rot_rate = data.get("rotation_rate")
-    if isinstance(rot_rate, (int, float)) and rot_rate == 0:
-        return "ssd"
+    mac_info = _resolve_macacz_dict(data, protocol=protocol, model=model)
+    dtype = str(mac_info.get("drive_type") or "").lower()
+    if dtype in ("nvme", "ssd", "hdd"):
+        return dtype
     return "hdd"
 
 MAX_EST_REMAINING_HOURS = 60000.0

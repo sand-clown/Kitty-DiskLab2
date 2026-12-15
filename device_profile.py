@@ -9,6 +9,8 @@ import re
 import struct
 import subprocess
 
+import macacz
+
 BLKGETSIZE64 = 0x80081272
 
 
@@ -207,26 +209,26 @@ def _udev_serial(base_dev_path: str) -> str | None:
 
 
 def detect_device_profile(device_path: str) -> DeviceProfile:
-    sys_name, base_name, base_sys = _resolve_block_sys_dir(device_path)
+    sys_name, base_name, _base_sys = _resolve_block_sys_dir(device_path)
+    mac_info = macacz.inspect_device(device_path)
+    base_name = mac_info.base_device or base_name
     base_dev_path = f"/dev/{base_name}" if base_name else device_path
 
-    dev_chain = os.path.realpath(base_sys) if base_sys is not None else ""
-    chain_parts = set(dev_chain.split("/"))
+    drive_type = mac_info.drive_type if mac_info.drive_type in macacz.VALID_DRIVE_TYPES else "unknown"
+    is_usb = bool(mac_info.is_usb)
+    conn = mac_info.connection if mac_info.connection in macacz.VALID_CONNECTIONS else "unknown"
+    transport = "usb" if is_usb else conn
+    rotational: int | None = mac_info.rotational if mac_info.rotational in (0, 1) else None
 
-    is_usb = "usb" in chain_parts or base_name.startswith("usb")
-    rot_raw = _read_trimmed(base_sys / "queue" / "rotational") if base_sys else None
-    rotational: int | None = int(rot_raw) if rot_raw in ("0", "1") else None
-    model = _read_trimmed(base_sys / "device" / "model") if base_sys else None
-    serial: str | None = None
+    model: str | None = mac_info.model
+    serial: str | None = mac_info.serial
 
     fb = _lsblk_meta(base_dev_path)
-    if not is_usb and fb["tran"] == "usb":
-        is_usb = True
     if rotational is None and fb["rota"] in ("0", "1"):
         rotational = int(fb["rota"])
     if not model and fb["model"]:
         model = fb["model"]
-    if fb["serial"]:
+    if not serial and fb["serial"]:
         serial = fb["serial"]
 
     by_id_model, by_id_serial = _by_id_meta(base_dev_path)
@@ -237,20 +239,9 @@ def detect_device_profile(device_path: str) -> DeviceProfile:
     if not serial:
         serial = _udev_serial(base_dev_path)
 
-    if base_name.startswith("nvme") or "nvme" in chain_parts:
-        drive_type = "nvme"
-        transport = "usb" if is_usb else "nvme"
-    elif rotational == 1:
-        drive_type = "hdd"
-        transport = "usb" if is_usb else ("sata" if "ata" in dev_chain else "scsi")
-    elif rotational == 0:
-        drive_type = "ssd"
-        transport = "usb" if is_usb else ("sata" if "ata" in dev_chain else "scsi")
-    else:
-        drive_type = "unknown"
-        transport = "usb" if is_usb else "unknown"
-
     size_bytes = _read_size_bytes(base_dev_path, base_name)
+    if size_bytes is None and isinstance(mac_info.size_bytes, int) and mac_info.size_bytes > 0:
+        size_bytes = mac_info.size_bytes
 
     return DeviceProfile(
         device_path=device_path,

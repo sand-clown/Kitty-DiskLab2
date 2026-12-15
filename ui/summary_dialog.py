@@ -912,7 +912,23 @@ class ScanSummaryDialog(QDialog):
                 "Any trouble-free uptime estimate is indicative — sudden hardware failure can occur regardless of test results."
             )
 
+        import macacz as _macacz_report_mod
+
+        _macacz_smart_hint = dict(smart_highlights) if isinstance(smart_highlights, dict) else {}
+        if model and not _macacz_smart_hint.get("model"):
+            _macacz_smart_hint["model"] = model
+        if prof_lbl and not _macacz_smart_hint.get("protocol"):
+            _macacz_smart_hint["protocol"] = prof_lbl
+        _macacz_report_info = _macacz_report_mod.inspect_device(
+            str(dev_path or "unknown"),
+            smart_data=_macacz_smart_hint,
+            use_lsblk=bool(dev_path),
+        ).to_dict()
+
         _raw_report = {
+            "drive_type": _macacz_report_info.get("drive_type", "unknown"),
+            "connection": _macacz_report_info.get("connection", "unknown"),
+            "macacz": _macacz_report_info,
             "app": "Kitty-DiskLab2",
             "version": APP_VERSION,
             "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -1141,15 +1157,38 @@ class ScanSummaryDialog(QDialog):
         s4096 = int((r.get("scanned_bytes") or 0) // 4096)
 
         smart = r.get("smart_highlights") or {}
-        proto_up = str(smart.get("protocol") or "").upper()
         profile_txt = str(r.get("profile") or "")
-        model_up = f"{r.get('model') or ''} {smart.get('model') or ''}".upper()
+        mac_dict = r.get("macacz") if isinstance(r.get("macacz"), dict) else None
+        if mac_dict is None:
+            import macacz as _macacz_mod
+
+            _dev_for_mac = str(r.get("device") or r.get("device_path") or "").strip()
+            _smart_for_mac = dict(smart)
+            if r.get("model") and not _smart_for_mac.get("model"):
+                _smart_for_mac["model"] = r.get("model")
+            if profile_txt and not _smart_for_mac.get("protocol"):
+                _smart_for_mac["protocol"] = profile_txt
+            mac_dict = _macacz_mod.inspect_device(
+                _dev_for_mac or "unknown",
+                smart_data=_smart_for_mac,
+                use_lsblk=bool(_dev_for_mac),
+            ).to_dict()
+
+        _mac_dtype = str(mac_dict.get("drive_type") or "unknown").lower()
+        _mac_conn = str(mac_dict.get("connection") or "unknown").lower()
+        proto_up = str(smart.get("protocol") or mac_dict.get("protocol") or "").upper()
+        model_up = f"{mac_dict.get('model') or ''} {r.get('model') or ''} {smart.get('model') or ''}".upper()
         _rpm = smart.get("rotation_rate")
         _wear_d = smart.get("ssd_wear_estimate") if isinstance(smart.get("ssd_wear_estimate"), dict) else {}
         _has_wear_sig = (smart.get("percentage_used") is not None) or (smart.get("wear_percent") is not None) or (_wear_d.get("written_tb") is not None)
-        _ssd_tok = any(tok in f"{proto_up} {model_up}" for tok in ("NVME", "SSD", "SN770", "M.2")) or _has_wear_sig
-        _hdd_tok = (isinstance(_rpm, (int, float)) and _rpm > 0) or ("HDD" in model_up)
-        is_ssd = bool(_ssd_tok and not (_hdd_tok and "NVME" not in proto_up))
+        if _mac_dtype in ("nvme", "ssd"):
+            is_ssd = True
+        elif _mac_dtype == "hdd":
+            is_ssd = False
+        else:
+            _ssd_tok = any(tok in f"{proto_up} {model_up}" for tok in ("NVME", "SSD", "SN770", "WDS", "M.2")) or _has_wear_sig
+            _hdd_tok = (isinstance(_rpm, (int, float)) and _rpm > 0) or ("HDD" in model_up)
+            is_ssd = bool(_ssd_tok and not (_hdd_tok and "NVME" not in proto_up))
 
         slow_n = int(cnt.get("SLOW", 0))
         unc_n = int(cnt.get("UNC", 0))
@@ -1166,8 +1205,20 @@ class ScanSummaryDialog(QDialog):
             score_str = f"{score_val}/100" if score_val is not None else "brak"
             temp_val = smart.get("temp_c")
             temp_str = f"{temp_val}°C" if temp_val is not None else "brak danych"
-            kind_str = "Dysk SSD / NVMe" if is_ssd else "Dysk HDD (mechaniczny)"
-            conn_str = "USB" if "USB" in profile_txt.upper() else (proto_up or "Bezpośrednie")
+            if _mac_dtype == "nvme":
+                kind_str = "Dysk NVMe"
+            elif _mac_dtype == "ssd" or is_ssd:
+                kind_str = "Dysk SSD"
+            elif _mac_dtype == "hdd":
+                kind_str = "Dysk HDD (mechaniczny)"
+            else:
+                kind_str = "Dysk SSD / NVMe" if is_ssd else "Dysk HDD (mechaniczny)"
+            if _mac_conn == "usb" or "USB" in profile_txt.upper():
+                conn_str = "USB"
+            elif _mac_conn != "unknown":
+                conn_str = _mac_conn.upper()
+            else:
+                conn_str = proto_up or "Bezpośrednie"
 
             cap_gb = _safe_float(r.get("capacity_gb"))
             if cap_gb is None and s512 > 0:
