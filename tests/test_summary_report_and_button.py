@@ -17,7 +17,7 @@ from data_layer.models import ScanSample
 from data_layer.store import DataStore
 from i18n import Translator
 from ui.main_window import MainWindow
-from ui.summary_dialog import ScanSummaryDialog
+from ui.summary_dialog import ScanSummaryDialog, _build_json_export_payload
 
 
 def _get_qapp() -> QApplication:
@@ -257,5 +257,165 @@ class TestSummaryReportAndButton(unittest.TestCase):
             dlg.close()
 
 
+    def _assert_scan_classification(self, snap, expected_code, expected_counts):
+        dlg = ScanSummaryDialog(snap, lang="pl")
+        try:
+            report = dlg.report_data
+            counts = report.get("sections", {}).get("counts", {})
+
+            self.assertEqual(counts, expected_counts)
+
+            result = ScanSummaryDialog._classify_report_signals(
+                report,
+                report.get("smart_full_dump", {}),
+                unc_n=int(counts.get("UNC", 0)),
+                slow_n=int(counts.get("SLOW", 0)),
+                is_pl=True,
+            )
+            self.assertEqual(result["code"], expected_code)
+
+            text = dlg.txt_report.toPlainText()
+            if expected_code == "UNKNOWN":
+                self.assertIn("NIEOCENIONY — BRAK DANYCH SKANU", text)
+                self.assertNotIn("Dysk DOBRY", text)
+            elif expected_code == "HEALTHY":
+                self.assertIn("Dysk DOBRY", text)
+            elif expected_code == "WARNING":
+                self.assertIn("Dysk WYMAGA UWAGI", text)
+                self.assertIn("Wynik: WYMAGA UWAGI", text)
+                self.assertNotIn("KRYTYCZNY / BŁĘDY", text)
+            elif expected_code == "CRITICAL":
+                self.assertIn("KRYTYCZNY / BŁĘDY", text)
+                self.assertNotIn("Dysk DOBRY", text)
+        finally:
+            dlg.close()
+
+    def test_empty_scan_is_not_assessed(self) -> None:
+        snap = _sample_snapshot("/dev/sda", samples_count=0)
+        self._assert_scan_classification(
+            snap, "UNKNOWN", {"OK": 0, "SLOW": 0, "UNC": 0}
+        )
+
+    def test_ok_samples_are_classified_healthy(self) -> None:
+        snap = _sample_snapshot("/dev/sda", samples_count=4)
+        self._assert_scan_classification(
+            snap, "HEALTHY", {"OK": 4, "SLOW": 0, "UNC": 0}
+        )
+
+    def test_slow_sample_without_unc_is_warning(self) -> None:
+        snap = _sample_snapshot("/dev/sda", samples_count=0)
+        snap["samples"] = [
+            ScanSample(
+                index=0,
+                lba=0,
+                latency_ms=120.0,
+                throughput_mbs=10.0,
+                status="SLOW",
+            )
+        ]
+        self._assert_scan_classification(
+            snap, "WARNING", {"OK": 0, "SLOW": 1, "UNC": 0}
+        )
+
+    def test_unc_sample_is_classified_critical(self) -> None:
+        snap = _sample_snapshot("/dev/sda", samples_count=0)
+        snap["samples"] = [
+            ScanSample(
+                index=0,
+                lba=0,
+                latency_ms=500.0,
+                throughput_mbs=0.0,
+                status="UNC",
+            )
+        ]
+        self._assert_scan_classification(
+            snap, "CRITICAL", {"OK": 0, "SLOW": 0, "UNC": 1}
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRwaJsonExportPayload(unittest.TestCase):
+    def _rwa(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "meta": {"source": "test", "app_version": "1.1.6"},
+            "device": {"path": "/dev/sda", "model": "Test SSD"},
+            "scan": {"mode": "random", "samples_total": 1},
+            "measurements": {
+                "samples": [{"speed_mbs": 100.0, "status": "OK"}],
+                "smart": {"health_status": "HEALTHY"},
+                "errors": [],
+            },
+            "metrics": {
+                "throughput": {"avg_mbs": 100.0},
+                "latency": {"avg_ms": 1.0},
+                "coverage": {"samples_total": 1},
+            },
+            "analyses": {"kat": {"classification": "buffer_drop"}},
+        }
+
+    def test_canonical_rwa_and_presentation_are_exported_separately(self) -> None:
+        report = {
+            "device": "/dev/sda",
+            "kat": {"classification": "buffer_drop"},
+            "smart_highlights": {"health_status": "WARNING"},
+            "recommendations": ["Wykonać kopię zapasową"],
+            "macacz": {"status": "WARNING"},
+            "sections": {"overview": "Test"},
+            "rwa": self._rwa(),
+        }
+        original = __import__("copy").deepcopy(report)
+
+        payload = _build_json_export_payload(report)
+
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertIn("device", payload)
+        self.assertIn("scan", payload)
+        self.assertIn("measurements", payload)
+        self.assertIn("metrics", payload)
+        self.assertEqual(
+            payload["analyses"]["kat"]["classification"], "buffer_drop"
+        )
+        self.assertNotIn("rwa", payload["presentation"])
+        self.assertEqual(
+            payload["presentation"]["kat"]["classification"], "buffer_drop"
+        )
+        self.assertIn("smart_highlights", payload["presentation"])
+        self.assertIn("recommendations", payload["presentation"])
+        self.assertIn("macacz", payload["presentation"])
+        self.assertEqual(report, original)
+        import json
+        json.dumps(payload, ensure_ascii=False)
+
+    def test_missing_nested_rwa_uses_snapshot_fallback(self) -> None:
+        snap = self._rwa()
+        report = {
+            "device": "/dev/sda",
+            "recommendations": ["Test fallback"],
+        }
+
+        payload = _build_json_export_payload(report, snap)
+
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertEqual(payload["device"]["path"], "/dev/sda")
+        self.assertEqual(
+            payload["presentation"]["recommendations"], ["Test fallback"]
+        )
+        import json
+        json.dumps(payload, ensure_ascii=False)
+
+    def test_invalid_rwa_without_snapshot_preserves_legacy_format(self) -> None:
+        report = {
+            "device": "/dev/sdb",
+            "rwa": {"schema_version": 1},
+            "recommendations": ["Legacy"],
+        }
+
+        payload = _build_json_export_payload(report)
+
+        self.assertEqual(payload["device"], "/dev/sdb")
+        self.assertEqual(payload["recommendations"], ["Legacy"])
+        self.assertNotIn("presentation", payload)

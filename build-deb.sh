@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCH="$(dpkg --print-architecture)"
-VERSION="$(python3 -c 'import version; print(version.APP_VERSION)')"
+VERSION="$(sed -n 's/^Version: //p' "$ROOT/debian/control" | head -n1)"
 PACKAGE="kitty-disklab2"
 
 if [ "$ARCH" != "amd64" ]; then
@@ -34,12 +34,15 @@ rsync -a \
     --exclude='.venv/' \
     --exclude='__pycache__/' \
     --exclude='*.pyc' \
+    --exclude='*.bak-*' \
     --exclude='.pytest_cache/' \
     --exclude='.mypy_cache/' \
     --exclude='.ruff_cache/' \
     --exclude='reports/' \
     --exclude='baselines/' \
+    --exclude='archive/' \
     --exclude='tests/' \
+    --exclude='install_rwa_kat_gr.py' \
     --exclude='dist/' \
     --exclude='kitty-disklab2.desktop' \
     --exclude='pkg-build/' \
@@ -89,7 +92,7 @@ dpkg-deb --build --root-owner-group "$PKGROOT" "$OUTPUT"
 
 # Kontrola zawartości — dane testowe nie mogą być w pakiecie.
 if dpkg-deb --contents "$OUTPUT" |
-    grep -E '/(reports|baselines|tests|\.venv|__pycache__)/' ; then
+    grep -E '/(reports|baselines|archive|tests|\.venv|__pycache__)/|/install_rwa_kat_gr\.py$' ; then
     echo "BŁĄD: wykryto niedozwolone dane w pakiecie."
     rm -f "$OUTPUT"
     exit 1

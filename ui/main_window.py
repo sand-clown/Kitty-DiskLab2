@@ -1,6 +1,7 @@
 from PySide6.QtWidgets import QMessageBox, QPushButton
 from calibration_worker import RecalibrateWorker
 from collections.abc import Callable
+import time
 
 from PySide6.QtCore import QTimer
 from ui.about_dialog import AboutDialog, load_app_icon
@@ -50,6 +51,7 @@ class MainWindow(QMainWindow):
         self.on_refresh_disks_cb = on_refresh_disks
         self._disk_poll_ticks = 0
         self._last_revision = -1
+        self._last_chart_render_time = 0.0
         self._last_lang = self.tr.lang
 
         self.resize(1220, 780)
@@ -442,10 +444,12 @@ class MainWindow(QMainWindow):
             self._disk_poll_ticks = 0
             if callable(getattr(self, "on_refresh_disks_cb", None)):
                 self.on_refresh_disks_cb()
-        snap = self.store.snapshot_for_ui()
         lang_changed = self.tr.lang != self._last_lang
-        if not force and not lang_changed and snap["revision"] == self._last_revision:
+        current_revision = self.store.get_revision()
+        if not force and not lang_changed and current_revision == self._last_revision:
             return
+
+        snap = self.store.snapshot_for_ui()
         self._last_revision = snap["revision"]
         self._last_lang = self.tr.lang
 
@@ -475,7 +479,16 @@ class MainWindow(QMainWindow):
         if current is self.tab_disks:
             self.tab_disks.render(snap)
         elif current is self.tab_chart:
-            self.tab_chart.render(snap)
+            now = time.monotonic()
+            if (
+                force
+                or lang_changed
+                or now - self._last_chart_render_time >= 1.0
+            ):
+                snap["random_sample_count"] = self.current_random_sample_count()
+                snap["visual_buckets"] = self.store.get_visual_buckets_snapshot()
+                self.tab_chart.render(snap)
+                self._last_chart_render_time = now
         elif current is self.tab_smart:
             self.tab_smart.render(snap)
         elif current is self.tab_grid:

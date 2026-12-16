@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" alt="Kitty-DiskLab2 Logo" width="96" height="96"/>
 </p>
 
-# Kitty-DiskLab2 (v1.1.1)
+# Kitty-DiskLab2 (v1.1.10)
 
 *Podejrzany sektor? Najpierw obwąchać, potem dotknąć łapką.* 🐱💾
 
@@ -10,13 +10,13 @@ Narzędzie diagnostyczne do skanowania powierzchni dysków (**NVMe**, **SSD SATA
 
 ## Funkcje
 - **Wykrywanie profilu nośnika**: rozróżnia NVMe, mSATA, SSD SATA oraz HDD (z odczytem RPM i oznaczeniem transportu USB).
-- **Wykres na żywo (0% – 100%)**: mediana przepustowości (MB/s), czasy dostępu (ms), lokalna analiza anomalii oraz legenda i pomoc (`?`).
+- **Wykres na żywo (0% – 100%)**: rozkład transferu (minimum, średnia, maksimum) w czasie skanowania oraz legenda i pomoc (`?`).
 - **Siatka sektorów**: podgląd bloków na żywo, płynne autoprzejawianie bez zatrzymywania skanu, inspektor wybranego bloku i odkliknięcie wyboru.
 - **Okno „O programie”**: zawiera logo, opis, informację o licencji oraz dane kontaktowe i repozytorium.
 
 ## Zakres funkcjonalny i bezpieczeństwo
 
-**Aktualna wersja 1.1.1 obsługuje wyłącznie operacje odczytu.**
+**Aktualna wersja 1.1.10 obsługuje wyłącznie operacje odczytu.**
 
 Program umożliwia diagnostykę dysków, odczyt danych S.M.A.R.T., skanowanie powierzchni oraz analizę parametrów odczytu. Nie wykonuje operacji modyfikujących zawartość nośników.
 
@@ -80,12 +80,12 @@ Udostępniane na licencji **GNU General Public License v3.0 (GPLv3)** — zobacz
 
 Pakiet binarny jest przygotowany dla systemów Linux x86_64 (amd64).
 
-1. Pobierz plik `kitty-disklab2_1.1.1_amd64.deb` z sekcji Releases repozytorium GitHub.
+1. Pobierz plik `kitty-disklab2_1.1.10-6_amd64.deb` z sekcji Releases repozytorium GitHub.
 2. Otwórz terminal w katalogu pobranego pliku.
 3. Zainstaluj aplikację:
 
    ```bash
-   sudo apt install ./kitty-disklab2_1.1.1_amd64.deb
+   sudo apt install ./kitty-disklab2_1.1.10-6_amd64.deb
    ```
 
 Po instalacji uruchom Kitty-DiskLab2 z menu aplikacji.
@@ -123,14 +123,14 @@ The application is written in Python using PySide6 and supports both Polish and 
 - **S.M.A.R.T. diagnostics** — reading and displaying disk diagnostic attributes.
 - **Surface scanning** — reading blocks from storage devices.
 - **Dynamic calibration** — adapting measurements to the characteristics of the tested device.
-- **Live performance chart** — read throughput and access time measurements during scanning.
+- **Live performance chart** — minimum, average and maximum read throughput during scanning.
 - **Anomaly analysis** — local analysis of read measurements.
 - **Sector grid** — live visualization of scanned blocks, automatic scrolling and selected block inspection.
 - **PL / EN interface** — Polish and English language support.
 
 ### Functional scope and safety
 
-**Version 1.1.1 currently supports read-only operations.**
+**Version 1.1.10 currently supports read-only operations.**
 
 The application provides disk diagnostics, S.M.A.R.T. data reading, surface scanning and read performance analysis. It does not modify the contents of storage devices.
 
@@ -150,11 +150,11 @@ Operations that modify disk contents will be introduced gradually, with appropri
 The Debian package is prepared for Linux systems with **amd64 (x86_64)** architecture.
 
 1. Visit the [GitHub Releases](https://github.com/sand-clown/Kitty-DiskLab2/releases) page.
-2. Download `kitty-disklab2_1.1.1_amd64.deb`.
+2. Download `kitty-disklab2_1.1.10-6_amd64.deb`.
 3. Install the package using:
 
 ```bash
-sudo apt install ./kitty-disklab2_1.1.1_amd64.deb
+sudo apt install ./kitty-disklab2_1.1.10-6_amd64.deb
 ```
 
 Launch the application from your desktop application menu.

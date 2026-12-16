@@ -128,6 +128,8 @@ class DirectIoScanner:
         self._last_device_path: str | None = None
         self._resume_offset: int | None = None
         self._next_sample_idx: int = 0
+        self._elapsed_scan_ns: int = 0
+        self._scan_started_epoch: float | None = None
 
     def pause(self) -> None:
         self._paused = True
@@ -152,6 +154,8 @@ class DirectIoScanner:
         if not allow_resume:
             self._resume_offset = None
             self._next_sample_idx = 0
+            self._elapsed_scan_ns = 0
+            self._scan_started_epoch = None
             self.store.reset_scan()
         self._last_device_path = device_path
         self.store.set_scan_running(True)
@@ -197,6 +201,9 @@ class DirectIoScanner:
         fd: int | None = None
         stream: io.FileIO | None = None
         buf: AlignedDirectBuffer | None = None
+        segment_start_ns: int | None = None
+        finished_all = False
+        completed_successfully = False
 
         try:
             fd = os.open(device_path, flags)
@@ -216,6 +223,11 @@ class DirectIoScanner:
             mv = buf.view()
 
             scan_span = max(1, end_offset - start_offset)
+            self.store.set_visual_scan_range(
+                start_offset,
+                end_offset,
+                sector_size,
+            )
             is_fresh_start = not (self._resume_offset is not None and start_offset <= self._resume_offset < end_offset)
 
             if is_fresh_start and not self._stop_event.is_set():
@@ -244,15 +256,14 @@ class DirectIoScanner:
                     except OSError:
                         pass
 
-            # Zegar i prędkość startują dopiero po zakończeniu rozgrzewania, na początku skanu.
+            # Pomiar czasu aktywnego zaczyna się po rozgrzewaniu.
+            # Przy wznowieniu zachowujemy poprzedni czas i datę rozpoczęcia.
             t_start_ns = time.perf_counter_ns()
             measured_bytes = 0
-            scan_started_epoch = time.time()
-            if hasattr(self.store, "set_scan_timing"):
-                try:
-                    self.store.set_scan_timing(scan_started_epoch, scan_span)
-                except Exception:
-                    pass
+            if not self._stop_event.is_set():
+                segment_start_ns = t_start_ns
+                if self._scan_started_epoch is None:
+                    self._scan_started_epoch = time.time()
             batch: list[ScanSample] = []
             sample_idx = self._next_sample_idx
             rand_count = int(getattr(cfg, "random_sample_count", 0) or 0)
@@ -266,11 +277,6 @@ class DirectIoScanner:
                 random_offsets = [start_offset + step_i * block_size for step_i in picked_steps]
                 rand_pos = 0
                 total_plan_bytes = max(1, len(random_offsets) * block_size)
-                if hasattr(self.store, "set_scan_timing"):
-                    try:
-                        self.store.set_scan_timing(scan_started_epoch, total_plan_bytes)
-                    except Exception:
-                        pass
             else:
                 rand_pos = 0
                 total_plan_bytes = scan_span
@@ -368,7 +374,9 @@ class DirectIoScanner:
                         batch=batch,
                         progress_pct=pct,
                         eta_text=_format_eta(eta_s),
-                        running=still_running,
+                        # Nie kończymy stanu scan_running przed zapisaniem
+                        # końcowego czasu w bloku finally.
+                        running=(still_running or is_done_now),
                     )
                     batch = []
 
@@ -388,13 +396,32 @@ class DirectIoScanner:
                     batch=batch,
                     progress_pct=pct,
                     eta_text="00:00",
-                    running=False,
+                    running=True,
                 )
 
+            completed_successfully = bool(finished_all)
+
         except Exception as exc:
+            completed_successfully = False
             if self.on_error is not None:
                 self.on_error(str(exc))
         finally:
+            # Sumujemy wyłącznie aktywny fragment tego uruchomienia.
+            # Pauza i rozgrzewanie nie zwiększają czasu pomiaru.
+            if segment_start_ns is not None:
+                self._elapsed_scan_ns += max(
+                    0, time.perf_counter_ns() - segment_start_ns
+                )
+
+            # Czas publikujemy tylko po prawidłowym ukończeniu zakresu.
+            # Błąd lub pauza nie tworzą kompletnego raportu.
+            if completed_successfully and self._scan_started_epoch is not None:
+                self.store.set_scan_timing(
+                    self._scan_started_epoch,
+                    self._elapsed_scan_ns / 1_000_000_000.0,
+                    completed=True,
+                )
+
             self.store.set_scan_running(False)
             if buf is not None:
                 buf.close()

@@ -7,6 +7,7 @@ class S:
  def __init__(self): self.b=[]; self.samples=[]; self.running=False
  def reset_scan(self): self.b.clear(); self.running=False
  def set_active_block_size(self, _): pass
+ def set_visual_scan_range(self, *a, **k): pass
  def set_scan_profile_meta(self, *a, **k): pass
  def set_scan_timing(self, *a, **k): pass
  def set_scan_running(self, v): self.running=bool(v)
@@ -55,7 +56,7 @@ def test_unc_near_end_offset_clamps_and_finishes(monkeypatch):
  io_scanner.io.FileIO=lambda *a,**k: F2; c={"n":0}; io_scanner.time.perf_counter_ns=lambda: (c.__setitem__("n",c["n"]+1), 10**9 if c["n"]<=2 else 5*10**9+c["n"]*10**7)[1]
  sc.start("/dev/fake_sda", config=cfg); sc._thread.join(timeout=2.0)
  samp=[s for b,*_ in st.b for s in b]; unc=[s for s in samp if s.status=="UNC"]
- assert unc and unc[-1].lba==(1024*1024)//512 and max(o)<end_b and st.b and st.b[-1][3] is False
+ assert unc and unc[-1].lba==(1024*1024)//512 and max(o)<end_b and st.b and st.running is False
 
 
 def test_resume_after_unc_skip(monkeypatch):
@@ -69,4 +70,4 @@ def test_resume_after_unc_skip(monkeypatch):
  sc._last_device_path="/dev/fake_sda"; sc._resume_offset=1024*1024; sc._next_sample_idx=1; sc._paused=True; st.samples=[SimpleNamespace(index=0, lba=0, status="UNC")]
  assert sc.can_resume("/dev/fake_sda") is True
  sc.start("/dev/fake_sda", config=cfg, resume=True); sc._thread.join(timeout=2.0)
- assert o and o[0] == 1024*1024 and st.b and st.b[-1][3] is False
+ assert o and o[0] == 1024*1024 and st.b and st.running is False

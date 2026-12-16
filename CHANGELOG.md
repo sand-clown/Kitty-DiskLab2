@@ -1,17 +1,38 @@
-## 1.1.2 (2026-12-14)
-- Uporządkowano układ raportu podsumowania w oknie `ScanSummaryDialog` przy zachowaniu sekcji `[1.]`–`[5.]` i przeliczeń sektorów `512 B` / `4096 B`.
-- Poprawiono podświetlanie liczników zerowych (`SLOW=0`, `UNC=0`) oraz eksport raportów TXT/JSON.
-
 # Changelog
 
 All notable changes to Kitty-DiskLab2 are documented in this file.
 
 Wszystkie istotne zmiany w projekcie Kitty-DiskLab2 są dokumentowane w tym pliku.
 
+
+## [1.1.10] - 2026-12-16
+
+### Polski
+
+- Rozbudowano obsługę wyników skanowania o inkrementalne statystyki i agregację wizualną próbek.
+- Zoptymalizowano odświeżanie wykresu na żywo, oddzielając dane wizualizacyjne od pełnego zapisu próbek.
+- Wykres transferu prezentuje wartości minimalne, średnie i maksymalne w przestrzennych przedziałach skanowania.
+- Rozdzielono obsługę danych RWA, analizy KAT i generowania raportów GR.
+- Rozszerzono zestaw testów dotyczących statystyk skanowania, agregacji wykresu oraz przepływu danych RWA/KAT.
+- Poprawiono obsługę końcowego stanu skanowania i przypadków UNC.
+
+### English
+
+- Extended scan result handling with incremental statistics and visual sample aggregation.
+- Optimized live chart refresh by separating visualization data from the complete sample record.
+- The throughput chart presents minimum, average and maximum values across spatial scan buckets.
+- Separated RWA data handling, KAT analysis and GR report generation.
+- Extended tests for scan statistics, chart aggregation and the RWA/KAT data pipeline.
+- Improved final scan state handling and UNC-related behavior.
+
 ## [1.1.3] - 2026-12-15
 - Dodano moduł `macacz.py` jako wspólne źródło informacji o typie nośnika i warstwie połączenia.
 - Zintegrowano `macacz` z `device_profile.py`, `assessment.py` oraz `ui/summary_dialog.py`.
 - Przeniesiono testy raportu i przycisku podsumowania na `unittest` oraz dodano testy `macacz`.
+
+## 1.1.2 (2026-12-14)
+- Uporządkowano układ raportu podsumowania w oknie `ScanSummaryDialog` przy zachowaniu sekcji `[1.]`–`[5.]` i przeliczeń sektorów `512 B` / `4096 B`.
+- Poprawiono podświetlanie liczników zerowych (`SLOW=0`, `UNC=0`) oraz eksport raportów TXT/JSON.
 
 ## [1.1.1] - 2026-12-14
 

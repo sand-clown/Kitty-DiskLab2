@@ -139,11 +139,11 @@ class AboutDialog(QDialog):
         lbl_info.linkActivated.connect(self._open_external_link)
         lbl_info.setWordWrap(True)
         notes_text = (
-            "<b>Co nowego w v1.1.2:</b> skok po błędach odczytu/UNC do kolejnej granicy 1 MiB, "
+            "<b>Co nowego:</b> wykres prędkości odczytu (MB/s) po powierzchni (0%–100% / GB) rosnący od lewej z wyróżnioną częścią roboczą, linie średnich (ogólna, najwyższych, najniższych) oraz analiza stref powierzchni z podpowiedzią przy spadku &gt;20% (odświeżenie / TRIM lub wyzerowanie) w UI i raporcie końcowym."
             "prędkość i ETA liczone po faktycznie odczytanych bajtach, wznowienie skanu po UNC "
             "oraz optymalizacja siatki sektorów i podsumowania."
             if is_pl
-            else "<b>What's new in v1.1.2:</b> 1 MiB skip after read/UNC errors, "
+            else "<b>What's new:</b> read throughput chart (MB/s) over surface (0%–100% / GB) growing left-to-right with an active working front, average lines (overall, highest, lowest), and surface speed-band breakdown with &gt;20% degradation notice (refresh/TRIM or zero-fill) in UI and final report."
             "speed and ETA calculated from measured bytes, resume after UNC skip, "
             "and faster sector grid and summary dialog."
         )

@@ -1,13 +1,14 @@
+import os
+import time
 from typing import Any
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QPushButton,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -48,280 +49,448 @@ def _chart_thresholds(
     return (round(t1, 1), round(t2, 1), round(t3, 1), round(t4, 1))
 
 
-class LatencyPlotCanvas(QWidget):
-    """Wykres 0%–100%: cienka linia mediany prędkości (MB/s) i rozproszone punkty opóźnienia (ms)."""
+def compute_uniformity_pct(speeds: list[float]) -> float:
+    """Zwraca orientacyjną równomierność prędkości (0%–100%) względem średniej."""
+    clean = [float(v) for v in speeds if v > 0.0]
+    if len(clean) < 2:
+        return 100.0 if clean else 0.0
+    avg = sum(clean) / len(clean)
+    if avg <= 0.0:
+        return 0.0
+    mad = sum(abs(v - avg) for v in clean) / len(clean)
+    uniformity = max(0.0, min(100.0, (1.0 - (mad / avg)) * 100.0))
+    return round(uniformity, 1)
 
-    NUM_BINS: int = 500
+
+def compute_surface_speed_profile(speeds: list[float]) -> dict[str, Any]:
+    """Analizuje udział % powierzchni w strefach prędkości oraz odchylenie od szczytu."""
+    clean = [float(v) for v in speeds if v > 0.05]
+    if not clean:
+        return {
+            "peak_ref": 0.0,
+            "high_pct": 0.0,
+            "high_avg": 0.0,
+            "mid_pct": 0.0,
+            "mid_avg": 0.0,
+            "low_pct": 0.0,
+            "low_avg": 0.0,
+            "degraded_over_20pct": False,
+        }
+
+    # Jako punkt odniesienia szczytu bierzemy 95. percentyl (lub max), aby pojedynczy skok nie zaniżał reszty
+    ordered = sorted(clean)
+    idx_p95 = min(len(ordered) - 1, int(0.95 * (len(ordered) - 1)))
+    peak_ref = max(ordered[idx_p95], ordered[-1] * 0.85) if len(ordered) > 1 else ordered[-1]
+    peak_ref = max(1.0, peak_ref)
+
+    high_lo = peak_ref * 0.80
+    low_hi = peak_ref * 0.50
+
+    high_vals = [v for v in clean if v >= high_lo]
+    low_vals = [v for v in clean if v < low_hi]
+    mid_vals = [v for v in clean if low_hi <= v < high_lo]
+
+    total = float(len(clean))
+    high_pct = round((len(high_vals) / total) * 100.0, 1)
+    mid_pct = round((len(mid_vals) / total) * 100.0, 1)
+    low_pct = round((len(low_vals) / total) * 100.0, 1)
+
+    high_avg = (sum(high_vals) / len(high_vals)) if high_vals else 0.0
+    mid_avg = (sum(mid_vals) / len(mid_vals)) if mid_vals else 0.0
+    low_avg = (sum(low_vals) / len(low_vals)) if low_vals else 0.0
+
+    return {
+        "peak_ref": peak_ref,
+        "high_pct": high_pct,
+        "high_avg": high_avg,
+        "mid_pct": mid_pct,
+        "mid_avg": mid_avg,
+        "low_pct": low_pct,
+        "low_avg": low_avg,
+        "degraded_over_20pct": low_pct > 20.0,
+    }
+
+
+def compute_extreme_band_averages(speeds: list[float]) -> tuple[float, float]:
+    """Zwraca (średnia_z_najniższych, średnia_z_najwyższych) dla dolnego i górnego kwartyla."""
+    clean = sorted(float(v) for v in speeds if v > 0.0)
+    if not clean:
+        return (0.0, 0.0)
+    if len(clean) == 1:
+        return (clean[0], clean[0])
+    q_count = max(1, len(clean) // 4)
+    low_avg = sum(clean[:q_count]) / q_count
+    high_avg = sum(clean[-q_count:]) / q_count
+    return (low_avg, high_avg)
+
+
+def _compute_local_trends(
+    values: list[tuple[float, float]],
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]], list[tuple[float, float]]]:
+    """Lokalne trendy P10/P50/P90; puste koszyki rozdzielają odcinki."""
+    import math
+
+    if not values:
+        return [], [], []
+
+    ordered = sorted(
+        (max(0.0, min(1.0, float(x))), max(0.0, float(speed)))
+        for x, speed in values
+    )
+    bin_count = min(40, max(8, int(len(ordered) ** 0.5 * 2)))
+    bins = [[] for _ in range(bin_count)]
+
+    for x, speed in ordered:
+        index = min(bin_count - 1, int(x * bin_count))
+        bins[index].append((x, speed))
+
+    def percentile(items, pct):
+        data = sorted(items)
+        if len(data) == 1:
+            return data[0]
+        position = (len(data) - 1) * pct
+        lower = int(position)
+        upper = min(len(data) - 1, lower + 1)
+        fraction = position - lower
+        return data[lower] * (1.0 - fraction) + data[upper] * fraction
+
+    lower = []
+    middle = []
+    upper = []
+    run = []
+
+    def flush_run():
+        if not run:
+            return
+
+        for index, item in enumerate(run):
+            window = (
+                run[max(0, index - 1):min(len(run), index + 2)]
+                if len(run) >= 5 else [item]
+            )
+            lower.append((item[0], sum(row[1] for row in window) / len(window)))
+            middle.append((item[0], sum(row[2] for row in window) / len(window)))
+            upper.append((item[0], sum(row[3] for row in window) / len(window)))
+
+        lower.append((float("nan"), float("nan")))
+        middle.append((float("nan"), float("nan")))
+        upper.append((float("nan"), float("nan")))
+        run.clear()
+
+    for bucket in bins:
+        if not bucket:
+            flush_run()
+            continue
+
+        speeds = [speed for _, speed in bucket]
+        center = sum(x for x, _ in bucket) / len(bucket)
+        run.append((
+            center,
+            percentile(speeds, 0.10),
+            percentile(speeds, 0.50),
+            percentile(speeds, 0.90),
+        ))
+
+    flush_run()
+
+    for line in (lower, middle, upper):
+        if line and math.isnan(line[-1][0]):
+            line.pop()
+
+    return lower, middle, upper
+
+
+
+def _aggregate_chart_columns(
+    values: list[tuple[float, float, bool]],
+    width: int,
+) -> list[tuple[float, float, float, float, float, float, float, int]]:
+    """Agreguje próbki do kolumn pikselowych.
+
+    Wynik: (x, min, p10, median, mean, p90, max, unc_count).
+    """
+    import math
+
+    width = max(1, int(width))
+    buckets: list[list[float]] = [[] for _ in range(width)]
+    unc_counts = [0] * width
+    x_sums = [0.0] * width
+    x_counts = [0] * width
+
+    for x, speed, is_unc in values:
+        try:
+            x = float(x)
+            speed = float(speed)
+        except (TypeError, ValueError):
+            continue
+
+        if not math.isfinite(x) or not math.isfinite(speed):
+            continue
+
+        speed = max(0.0, speed)
+        if not 0.0 <= x <= 1.0:
+            continue
+
+        index = min(width - 1, int(x * width))
+        x_sums[index] += x
+        x_counts[index] += 1
+
+        if is_unc:
+            unc_counts[index] += 1
+        else:
+            buckets[index].append(speed)
+
+    result = []
+
+    def percentile(data: list[float], pct: float) -> float:
+        if len(data) == 1:
+            return data[0]
+        position = (len(data) - 1) * pct
+        lower = int(position)
+        upper = min(len(data) - 1, lower + 1)
+        fraction = position - lower
+        return data[lower] * (1.0 - fraction) + data[upper] * fraction
+
+    for index, speeds in enumerate(buckets):
+        if not speeds and not unc_counts[index]:
+            continue
+
+        if speeds:
+            ordered = sorted(speeds)
+            minimum = ordered[0]
+            maximum = ordered[-1]
+            p10 = percentile(ordered, 0.10)
+            median = percentile(ordered, 0.50)
+            mean = sum(ordered) / len(ordered)
+            p90 = percentile(ordered, 0.90)
+        else:
+            minimum = maximum = p10 = median = mean = p90 = 0.0
+
+        center = (
+            x_sums[index] / x_counts[index]
+            if x_counts[index]
+            else (index + 0.5) / width
+        )
+
+        result.append((
+            center, minimum, p10, median, mean, p90, maximum,
+            unc_counts[index],
+        ))
+
+    return result
+
+
+class ThroughputSurfaceCanvas(QWidget):
+    """Prosty wykres prędkości odczytu względem rzeczywistego położenia LBA."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.samples: list[ScanSample] = []
-        self.total_samples_hint: int = 0
-        self.thresholds: tuple[float, float, float, float] = (5.0, 20.0, 50.0, 150.0)
-        self.setMinimumHeight(300)
+        self.visual_buckets: tuple[tuple, ...] = ()
+        self.progress_pct = 0.0
+        self.device_size_gb = 0.0
+        self.device_size_bytes = 0
+        self.random_mode = False
+        self.lang = "pl"
+        self.setMinimumHeight(310)
 
-    def set_samples(self, samples: list[ScanSample], total_hint: int = 0) -> None:
-        self.samples = list(samples)
-        self.total_samples_hint = max(len(samples), int(total_hint or 0))
+    def set_samples(
+        self,
+        samples: list[ScanSample],
+        progress_pct: float = 0.0,
+        device_size_gb: float = 0.0,
+        lang: str = "pl",
+        device_size_bytes: int = 0,
+        random_mode: bool = False,
+        visual_buckets: tuple[tuple, ...] = (),
+    ) -> None:
+        self.visual_buckets = visual_buckets
+        try:
+            self.progress_pct = max(0.0, min(100.0, float(progress_pct)))
+        except (TypeError, ValueError):
+            self.progress_pct = 0.0
+        self.device_size_gb = max(0.0, float(device_size_gb or 0.0))
+        self.device_size_bytes = max(0, int(device_size_bytes or 0))
+        if not self.device_size_bytes and self.device_size_gb > 0:
+            self.device_size_bytes = int(self.device_size_gb * 1_000_000_000)
+        self.random_mode = bool(random_mode)
+        self.lang = "en" if lang == "en" else "pl"
         self.update()
 
-    @staticmethod
-    def _percentile(sorted_vals: list[float], pct: float) -> float:
-        if not sorted_vals:
-            return 0.0
-        if len(sorted_vals) == 1:
-            return float(sorted_vals[0])
-        pos = (len(sorted_vals) - 1) * (pct / 100.0)
-        lo = int(pos)
-        hi = min(len(sorted_vals) - 1, lo + 1)
-        frac = pos - lo
-        return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
-
-    def _color_for_latency(self, lat: float, is_unc: bool = False) -> QColor:
-        if is_unc:
-            return QColor("#ef4444")
-        t1, t2, t3, t4 = self.thresholds
-        if lat <= t1:
-            return QColor("#4ade80")
-        if lat <= t2:
-            return QColor("#38bdf8")
-        if lat <= t3:
-            return QColor("#facc15")
-        if lat <= t4:
-            return QColor("#fb923c")
-        return QColor("#c084fc")
-
     def paintEvent(self, _event: Any) -> None:
-        from PySide6.QtCore import QPointF
-
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#11151d"))
 
-        rect = self.rect().adjusted(64, 22, -56, -34)
-        if rect.width() <= 40 or rect.height() <= 40:
+        rect = self.rect().adjusted(66, 26, -24, -44)
+        if rect.width() <= 50 or rect.height() <= 50:
             return
 
-        painter.fillRect(self.rect(), QColor("#11151d"))
         painter.fillRect(rect, QColor("#161b26"))
 
-        raw_speeds = [max(0.0, float(getattr(s, "throughput_mbs", 0.0) or 0.0)) for s in self.samples]
-        raw_lats = [max(0.0, float(getattr(s, "latency_ms", 0.0) or 0.0)) for s in self.samples]
-        raw_unc = [str(getattr(s, "status", "OK") or "OK").upper() == "UNC" for s in self.samples]
-
-        valid_speeds = [v for v in raw_speeds if v > 0.1]
-        total_span = max(self.total_samples_hint, len(self.samples), 1)
-        num_bins = min(self.NUM_BINS, max(80, int(rect.width())))
-
-        buckets_spd: list[list[float]] = [[] for _ in range(num_bins)]
-        buckets_lat: list[list[float]] = [[] for _ in range(num_bins)]
-        buckets_unc: list[int] = [0 for _ in range(num_bins)]
-
-        sample_coords: list[tuple[float, float, float, bool]] = []
-        for i, s in enumerate(self.samples):
-            s_idx = int(getattr(s, "index", i) or i)
-            ratio = max(0.0, min(1.0, s_idx / max(1, total_span - 1))) if total_span > 1 else 0.0
-            x_px = rect.left() + ratio * rect.width()
-            b_idx = min(num_bins - 1, max(0, int(ratio * (num_bins - 1))))
-            spd_v = raw_speeds[i]
-            lat_v = raw_lats[i]
-            unc_v = raw_unc[i]
-
-            if spd_v > 0.1:
-                buckets_spd[b_idx].append(spd_v)
-            buckets_lat[b_idx].append(lat_v)
-            if unc_v:
-                buckets_unc[b_idx] += 1
-            sample_coords.append((x_px, spd_v, lat_v, unc_v))
-
-        bin_stats: list[dict[str, Any] | None] = []
-        for b in range(num_bins):
-            if not buckets_spd[b] and not buckets_lat[b]:
-                bin_stats.append(None)
-                continue
-            s_sorted = sorted(buckets_spd[b])
-            l_sorted = sorted(buckets_lat[b])
-            x_center = rect.left() + ((b + 0.5) / num_bins) * rect.width()
-            bin_stats.append(
-                {
-                    "b": b,
-                    "x": x_center,
-                    "med_spd": self._percentile(s_sorted, 50.0) if s_sorted else None,
-                    "med_lat": self._percentile(l_sorted, 50.0) if l_sorted else 0.0,
-                    "max_lat": max(l_sorted) if l_sorted else 0.0,
-                    "unc_count": buckets_unc[b],
-                    "anomaly": None,
-                }
-            )
-
-        spd_bins = [(pos, b_idx) for pos, b_idx in enumerate(
-            [idx for idx, st in enumerate(bin_stats) if st is not None and st["med_spd"] is not None]
-        )]
-        spd_indices = [idx for idx, st in enumerate(bin_stats) if st is not None and st["med_spd"] is not None]
-
-        for pos, b_idx in enumerate(spd_indices):
-            st = bin_stats[b_idx]
-            assert st is not None
-            if st["unc_count"] > 0:
-                st["anomaly"] = "unc"
-                continue
-
-            neigh_spds: list[float] = []
-            for d in range(-7, 8):
-                if d == 0:
-                    continue
-                n_pos = pos + d
-                if 0 <= n_pos < len(spd_indices):
-                    n_st = bin_stats[spd_indices[n_pos]]
-                    if n_st is not None and n_st["med_spd"] is not None:
-                        neigh_spds.append(n_st["med_spd"])
-
-            local_ref = self._percentile(sorted(neigh_spds), 50.0) if neigh_spds else st["med_spd"]
-            if local_ref > 1.0 and st["med_spd"] < local_ref * 0.72:
-                st["anomaly"] = "local_drop"
-            elif st["max_lat"] > max(self.thresholds[3] * 1.1, st["med_lat"] * 3.0):
-                st["anomaly"] = "access_issue"
-
-        streak = 0
-        streak_start = 0
-        for pos, b_idx in enumerate(spd_indices):
-            st = bin_stats[b_idx]
-            assert st is not None
-            if st["anomaly"] == "local_drop":
-                if streak == 0:
-                    streak_start = pos
-                streak += 1
-            else:
-                if streak >= 3:
-                    for k in range(streak_start, pos):
-                        k_st = bin_stats[spd_indices[k]]
-                        if k_st is not None:
-                            k_st["anomaly"] = "suspect_run"
-                streak = 0
-        if streak >= 3:
-            for k in range(streak_start, len(spd_indices)):
-                k_st = bin_stats[spd_indices[k]]
-                if k_st is not None:
-                    k_st["anomaly"] = "suspect_run"
-
-        max_speed = max([100.0] + valid_speeds)
-        max_speed = max(50.0, ((int(max_speed) // 50) + 1) * 50.0)
-
-        lat_p95 = self._percentile(sorted(raw_lats), 95.0) if raw_lats else self.thresholds[2]
-        max_lat = max([40.0, lat_p95 * 1.25])
-        max_lat = max(20.0, ((int(max_lat) // 20) + 1) * 20.0)
-
-        grid_pen = QPen(QColor("#262f40"), 1.0, Qt.PenStyle.SolidLine)
-        label_pen = QPen(QColor("#a3b0c4"), 1.0)
         font = painter.font()
         font.setPointSize(8)
         painter.setFont(font)
 
-        # Nagłówki jednostek nad osiami jak na wzorze
         painter.setPen(QColor("#38bdf8"))
-        painter.drawText(6, 14, "MB/s")
-        painter.setPen(QColor("#facc15"))
-        painter.drawText(rect.right() + 8, 14, "ms")
+        painter.drawText(8, 16, "MB/s")
 
-        rows = 5
-        for r in range(rows + 1):
-            frac = r / rows
-            y = rect.top() + int(round(frac * rect.height()))
+        surface_label = (
+            f"Powierzchnia ({self.device_size_gb:.1f} GB)"
+            if self.lang == "pl" and self.device_size_gb > 0
+            else (
+                f"Surface ({self.device_size_gb:.1f} GB)"
+                if self.device_size_gb > 0
+                else ("Powierzchnia (0% – 100%)" if self.lang == "pl" else "Surface (0% – 100%)")
+            )
+        )
+        painter.setPen(QColor("#94a3b8"))
+        painter.drawText(rect.right() - 210, 16, surface_label)
+
+        grid_pen = QPen(QColor("#262f40"), 1.0)
+        label_pen = QPen(QColor("#a3b0c4"), 1.0)
+
+        columns = []
+        source = self.visual_buckets
+        source_count = len(source)
+        pixel_width = max(1, rect.width())
+
+        if source_count:
+            # Stała agregacja przestrzenna 4096 kubełków jest
+            # przeliczana na aktualną szerokość canvasu.
+            sums = [0.0] * pixel_width
+            counts = [0] * pixel_width
+            minima = [None] * pixel_width
+            maxima = [0.0] * pixel_width
+            unc_counts = [0] * pixel_width
+            slow_counts = [0] * pixel_width
+
+            for index, bucket in enumerate(source):
+                pixel = min(
+                    pixel_width - 1,
+                    (index * pixel_width) // source_count,
+                )
+                speed_sum, speed_count, speed_min, speed_max, _ok, slow, unc = bucket
+
+                sums[pixel] += float(speed_sum)
+                counts[pixel] += int(speed_count)
+                unc_counts[pixel] += int(unc)
+                slow_counts[pixel] += int(slow)
+
+                if speed_count:
+                    if speed_min is not None:
+                        current = minima[pixel]
+                        minima[pixel] = (
+                            float(speed_min)
+                            if current is None
+                            else min(current, float(speed_min))
+                        )
+                    maxima[pixel] = max(maxima[pixel], float(speed_max))
+
+            for pixel in range(pixel_width):
+                if not counts[pixel]:
+                    continue
+
+                mean = sums[pixel] / counts[pixel] if counts[pixel] else 0.0
+                minimum = minima[pixel] if minima[pixel] is not None else 0.0
+
+                columns.append((
+                    (pixel + 0.5) / pixel_width,
+                    minimum,
+                    mean,
+                    maxima[pixel],
+                    unc_counts[pixel],
+                    slow_counts[pixel],
+                ))
+
+        max_speed = max(
+            1.0,
+            max((column[3] for column in columns), default=0.0) * 1.15,
+        )
+
+        for row in range(6):
+            fraction = row / 5
+            y = rect.top() + round(fraction * rect.height())
             painter.setPen(grid_pen)
             painter.drawLine(rect.left(), y, rect.right(), y)
-
-            spd_val = max_speed * (1.0 - frac)
-            lat_val = max_lat * (1.0 - frac)
-            painter.setPen(QColor("#7dd3fc"))
-            painter.drawText(4, y + 4, f"{spd_val:.0f}")
-            painter.setPen(QColor("#fde047"))
-            painter.drawText(rect.right() + 8, y + 4, f"{lat_val:.0f}")
+            painter.setPen(QColor("#cbd5e1"))
+            painter.drawText(6, y + 4, f"{max_speed * (1.0 - fraction):.0f}")
 
         for pct in range(0, 101, 10):
-            x = rect.left() + int(round((pct / 100.0) * rect.width()))
+            x = rect.left() + round((pct / 100.0) * rect.width())
             painter.setPen(grid_pen)
             painter.drawLine(x, rect.top(), x, rect.bottom())
             painter.setPen(label_pen)
-            painter.drawText(x - 12, rect.bottom() + 16, f"{pct}%")
+            painter.drawText(x - 12, rect.bottom() + 18, f"{pct}%")
 
         painter.setPen(QPen(QColor("#3d495e"), 1.0))
         painter.drawRect(rect)
 
-        if not self.samples:
+        if not any(bucket[1] for bucket in self.visual_buckets):
             painter.setPen(QColor("#8b97ab"))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "0% – 100%")
+            message = (
+                "Brak próbek odczytu — uruchom skan"
+                if self.lang == "pl"
+                else "No read samples yet — start a scan"
+            )
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, message)
             return
 
-        # Zagregowana seria opóźnień po kubełkach (maks. num_bins punktów zamiast tysięcy próbek)
-        lat_pts: list[tuple[QPointF, float, bool]] = []
-        for st in bin_stats:
-            if st is None:
-                continue
-            med_l = float(st.get("med_lat") or 0.0)
-            unc_c = int(st.get("unc_count") or 0)
-            if med_l <= 0.0 and unc_c <= 0:
-                continue
-            y_lat = rect.bottom() - min(1.0, med_l / max_lat) * rect.height()
-            lat_pts.append((QPointF(st["x"], y_lat), med_l, unc_c > 0))
+        if not columns:
+            painter.setPen(QColor("#8b97ab"))
+            message = (
+                "Brak danych pozycji LBA lub prędkości"
+                if self.lang == "pl"
+                else "No valid LBA or throughput data"
+            )
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, message)
+            return
 
-        if len(lat_pts) >= 2:
-            for i in range(1, len(lat_pts)):
-                p1, l1, u1 = lat_pts[i - 1]
-                p2, l2, u2 = lat_pts[i]
-                col = self._color_for_latency(max(l1, l2), u1 or u2)
-                col.setAlpha(140)
-                painter.setPen(QPen(col, 1.2))
-                painter.drawLine(p1, p2)
+        # Trzy linie transferu: minimum, średnia i maksimum.
+        minimum_points = []
+        mean_points = []
+        maximum_points = []
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        for pt, med_l, is_unc in lat_pts:
-            if not is_unc and med_l < self.thresholds[2]:
-                continue
-            c = self._color_for_latency(med_l, is_unc)
-            c.setAlpha(220 if is_unc else 175)
-            painter.setBrush(c)
-            painter.drawEllipse(pt, 2.8 if is_unc else 1.8, 2.8 if is_unc else 1.8)
+        for column in columns:
+            x_ratio, minimum, mean, maximum, _unc_count, _slow_count = column
+            x = rect.left() + x_ratio * rect.width()
 
-        # Jedna główna linia prędkości po medianach kubełków
-        curve_pts: list[tuple[QPointF, dict[str, Any]]] = []
-        for b_idx in spd_indices:
-            st = bin_stats[b_idx]
-            if st is None or st["med_spd"] is None:
-                continue
-            y_spd = rect.bottom() - min(1.0, st["med_spd"] / max_speed) * rect.height()
-            curve_pts.append((QPointF(st["x"], y_spd), st))
+            y_min = rect.bottom() - min(1.0, minimum / max_speed) * rect.height()
+            y_mean = rect.bottom() - min(1.0, mean / max_speed) * rect.height()
+            y_max = rect.bottom() - min(1.0, maximum / max_speed) * rect.height()
 
-        if len(curve_pts) >= 2:
-            spd_pen = QPen(QColor("#38bdf8"), 1.8)
-            painter.setPen(spd_pen)
-            for i in range(1, len(curve_pts)):
-                painter.drawLine(curve_pts[i - 1][0], curve_pts[i][0])
+            minimum_points.append(QPointF(x, y_min))
+            mean_points.append(QPointF(x, y_mean))
+            maximum_points.append(QPointF(x, y_max))
 
-        # Wyraźne markery wyłącznie dla nietypowych zdarzeń i tendencji
-        for pt, st in curve_pts:
-            anom = st["anomaly"]
-            if not anom:
-                continue
-            if anom == "unc":
-                col = QColor("#ef4444")
-                radius = 4.2
-            elif anom == "suspect_run":
-                col = QColor("#f97316")
-                radius = 3.8
-            elif anom == "access_issue":
-                col = QColor("#c084fc")
-                radius = 3.6
-            else:
-                col = QColor("#eab308")
-                radius = 3.4
-            painter.setPen(QPen(QColor("#0f172a"), 1.1))
-            painter.setBrush(col)
-            painter.drawEllipse(pt, radius, radius)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        if len(minimum_points) >= 2:
+            painter.setPen(QPen(QColor("#f59e0b"), 1.5))
+            painter.drawPolyline(QPolygonF(minimum_points))
+
+            painter.setPen(QPen(QColor("#38bdf8"), 2.0))
+            painter.drawPolyline(QPolygonF(mean_points))
+
+            painter.setPen(QPen(QColor("#22c55e"), 1.5))
+            painter.drawPolyline(QPolygonF(maximum_points))
+
+
+
+# Zachowujemy nazwę kompatybilnościową, gdyby ktoś importował LatencyPlotCanvas
+LatencyPlotCanvas = ThroughputSurfaceCanvas
 
 
 class ChartTab(QWidget):
     def __init__(self, tr: Translator, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.tr = tr
+
+        self._last_surface_analysis_time = 0.0
+        self._surface_analysis_interval = 5.0
+        self._surface_analysis_ready = False
+        self._surface_analysis_finalized = False
+        self._cached_uniformity_pct = 0.0
+        self._cached_surface_profile = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -356,6 +525,7 @@ class ChartTab(QWidget):
         self.lbl_speed_min = QLabel()
         self.lbl_speed_max = QLabel()
         self.lbl_speed_avg = QLabel()
+        self.lbl_uniformity = QLabel()
         self.lbl_block = QLabel()
         self.lbl_profile = QLabel()
         for lbl in (
@@ -365,6 +535,7 @@ class ChartTab(QWidget):
             self.lbl_speed_min,
             self.lbl_speed_max,
             self.lbl_speed_avg,
+            self.lbl_uniformity,
             self.lbl_block,
             self.lbl_profile,
         ):
@@ -373,7 +544,12 @@ class ChartTab(QWidget):
 
         layout.addLayout(stats_row)
 
-        self.canvas = LatencyPlotCanvas()
+        self.lbl_surface_summary = QLabel()
+        self.lbl_surface_summary.setObjectName("MutedLabel")
+        self.lbl_surface_summary.setWordWrap(True)
+        layout.addWidget(self.lbl_surface_summary)
+
+        self.canvas = ThroughputSurfaceCanvas()
         layout.addWidget(self.canvas, stretch=1)
 
         buckets_frame = QFrame()
@@ -403,40 +579,35 @@ class ChartTab(QWidget):
 
     def _show_chart_help(self) -> None:
         if self.tr.lang == "pl":
-            title = "Legenda i opis wykresu (0% – 100%)"
+            title = "Jak czytać wykres prędkości po powierzchni"
             body = (
-                "<b>Legenda wykresu:</b><br>"
-                "• <b>Niebieska linia (lewa oś — MB/s)</b>: mediana prędkości odczytu w przedziałach powierzchni "
-                "(z pominięciem zerowych odczytów, aby chwilowe zera nie tworzyły ostrych „igieł”).<br>"
-                "• <b>Kolorowe kropki (prawa oś — ms)</b>: czasy dostępu pojedynczych próbek według progów "
-                "zależnych od rozmiaru bloku i kalibracji.<br>"
-                "• <b>Dolny pasek progów</b>: odpowiada licznikom przedziałów czasu dostępu oraz błędów <b>UNC</b>.<br><br>"
-                "<b>Jak interpretować przebieg:</b><br>"
-                "• <b>Oś pozioma (0% – 100%)</b>: położenie na pojemności nośnika od początku do końca skanu.<br>"
-                "• <b>Zielone kropki</b>: najszybsze czasy dostępu; <b>niebieskie</b>: prawidłowe dłuższe dostępy; "
-                "<b>żółte / pomarańczowe / fioletowe</b>: rosnące opóźnienia lub lokalne anomalie; <b>czerwone (UNC)</b>: błąd odczytu.<br>"
-                "• <b>Analiza lokalna</b>: porównuje przedział do sąsiednich odcinków, więc naturalny spadek prędkości HDD "
-                "w stronę wewnętrznych ścieżek nie jest traktowany jako usterka."
+                "<b>Wykres prędkości odczytu względem powierzchni dysku:</b><br>"
+                "• <b>Oś pionowa (MB/s)</b>: prędkość odczytu; skala rośnie w górę tylko wtedy, "
+                "gdy odczyty przekroczą bieżący pułap.<br>"
+                "• <b>Oś pozioma (% oraz GB)</b>: wykres narasta od lewej zgodnie z postępem skanu — "
+                "wcześniejsze fragmenty pozostają na swoim miejscu, a na końcu wyróżniona jest część robocza.<br>"
+                "• <b>Trzy linie transferu</b>: niebieska przedstawia średnią prędkość odczytu, "
+                "zielona maksymalną, a pomarańczowa minimalną prędkość w danym fragmencie powierzchni.<br>"
+                "• <b>Strefy powierzchni i próg &gt;20%</b>: podsumowanie pokazuje udział powierzchni w strefach "
+                "prędkości; gdy ponad 20% powierzchni ma wyraźnie obniżoną wydajność, pojawia się sugestia "
+                "odświeżenia / TRIM lub wyzerowania nośnika.<br>"
+
             )
         else:
-            title = "Chart Legend & Guide (0% – 100%)"
+            title = "How to Read the Surface Throughput Chart"
             body = (
-                "<b>Chart legend:</b><br>"
-                "• <b>Blue line (left axis — MB/s)</b>: median read throughput across capacity bins "
-                "(ignoring zero readings so brief zeros do not create sharp spikes).<br>"
-                "• <b>Colored dots (right axis — ms)</b>: access latency of individual samples using thresholds "
-                "scaled to block size and calibration.<br>"
-                "• <b>Bottom threshold bar</b>: matches latency bucket counters and <b>UNC</b> read errors.<br><br>"
-                "<b>How to read the chart:</b><br>"
-                "• <b>Horizontal axis (0% – 100%)</b>: position across drive capacity from start to end of scan.<br>"
-                "• <b>Green dots</b>: fastest access times; <b>blue</b>: normal longer latencies; "
-                "<b>yellow / orange / purple</b>: elevated latency or local anomalies; <b>red (UNC)</b>: read error.<br>"
-                "• <b>Local comparison</b>: evaluates bins against nearby segments rather than the whole-drive average, "
-                "avoiding false alarms from natural HDD throughput drop toward inner tracks."
+                "<b>Read throughput vs. scanned surface:</b><br>"
+                "• <b>Vertical axis (MB/s)</b>: read speed; Y scale increases only when readings "
+                "exceed the current ceiling.<br>"
+                "• <b>Horizontal axis (% and GB)</b>: plotted left-to-right with scan progress — "
+                "earlier segments stay in place while the active working front advances.<br>"
+                "• <b>Three throughput lines</b>: blue shows average read speed, green shows "
+                "maximum speed, and orange shows minimum speed for each surface segment.<br>"
+                "• <b>Surface bands &amp; &gt;20% threshold</b>: summary shows share across speed bands; "
+                "if over 20% of the surface is noticeably degraded, a refresh/TRIM or zero-fill suggestion appears.<br>"
+
             )
         QMessageBox.information(self, title, body)
-
-
     def render(self, snap: dict[str, Any]) -> None:
         self.lbl_header.setText(self.tr.t("chart_header"))
         if hasattr(self, "btn_chart_help"):
@@ -444,47 +615,202 @@ class ChartTab(QWidget):
         self.lbl_sub.setText(self.tr.t("chart_sub"))
 
         samples: list[ScanSample] = snap.get("samples", [])
-        self.canvas.set_samples(samples, total_hint=int(snap.get('total_blocks') or snap.get('estimated_blocks') or 0))
+        selected_dev = str(snap.get("selected_device") or "")
+        dev_size_gb = 0.0
+        for d in snap.get("disks") or []:
+            d_path = str(getattr(d, "path", "") or (d.get("path") if isinstance(d, dict) else "") or "")
+            if selected_dev and d_path == selected_dev:
+                raw_sz = getattr(d, "size_gb", None) if not isinstance(d, dict) else d.get("size_gb")
+                try:
+                    dev_size_gb = float(raw_sz or 0.0)
+                except (TypeError, ValueError):
+                    dev_size_gb = 0.0
+                break
 
-        count = len(samples)
-        avg = sum(s.latency_ms for s in samples) / count if count else 0.0
-        max_val = max((s.latency_ms for s in samples), default=0.0)
+        progress_pct = float(snap.get("progress_pct") or 0.0)
+        device_size_bytes = 0
+        if selected_dev:
+            try:
+                dev_name = os.path.basename(selected_dev)
+                size_path = f"/sys/class/block/{dev_name}/size"
+                with open(size_path, "r", encoding="ascii") as size_file:
+                    device_size_bytes = int(size_file.read().strip()) * 512
+            except (OSError, ValueError):
+                device_size_bytes = int(dev_size_gb * 1_000_000_000)
 
-        speeds = [float(s.throughput_mbs) for s in samples if s.throughput_mbs >= 0]
-        min_pool = speeds[1:] if len(speeds) > 1 else speeds
-        if min_pool:
-            s_min = min(min_pool)
-            s_max = max(speeds)
-            s_avg = sum(speeds) / len(speeds)
+        random_mode = bool(snap.get("random_sample_count"))
+
+        self.canvas.set_samples(
+            samples,
+            progress_pct=progress_pct,
+            device_size_gb=dev_size_gb,
+            lang=str(snap.get("lang") or self.tr.lang),
+            device_size_bytes=device_size_bytes,
+            random_mode=random_mode,
+            visual_buckets=snap.get("visual_buckets", ()),
+        )
+
+        stats = snap.get("statistics") or {}
+        count = int(stats.get("sample_count", len(samples)))
+        latency_sum = float(stats.get("latency_sum", 0.0))
+        avg = latency_sum / count if count else 0.0
+        max_val = float(stats.get("latency_max", 0.0))
+
+        has_incremental_stats = "positive_speed_count" in stats
+        positive_count = int(stats.get("positive_speed_count", 0))
+        positive_sum = float(stats.get("positive_speed_sum", 0.0))
+
+        if not has_incremental_stats:
+            positive_count = sum(
+                1 for sample in samples
+                if sample.throughput_mbs > 0.05
+            )
+            positive_sum = sum(
+                float(sample.throughput_mbs)
+                for sample in samples
+                if sample.throughput_mbs > 0.05
+            )
+
+        s_avg = positive_sum / positive_count if positive_count else 0.0
+        s_max = float(stats.get("speed_max", 0.0))
+
+        if positive_count > 1:
+            s_min = float(stats.get("speed_min_after_first", 0.0))
+        elif positive_count == 1:
+            s_min = s_max
         else:
-            s_min = s_max = s_avg = 0.0
+            s_min = 0.0
+
+        # Pełna analiza historii wykonywana maksymalnie co 5 sekund.
+        # Przełączenie karty lub wymuszenie renderowania nie wymusza
+        # ponownego sortowania historii.
+        now = time.monotonic()
+        scan_running = bool(snap.get("scan_running", False))
+        scan_completed = bool(snap.get("scan_completed", False))
+
+        if scan_running:
+            self._surface_analysis_finalized = False
+
+        analysis_due = (
+            not self._surface_analysis_ready
+            or now - self._last_surface_analysis_time
+            >= self._surface_analysis_interval
+            or (
+                scan_completed
+                and not scan_running
+                and not self._surface_analysis_finalized
+            )
+        )
+
+        if analysis_due:
+            positive_speeds = [
+                float(sample.throughput_mbs)
+                for sample in samples
+                if sample.throughput_mbs > 0.05
+            ]
+
+            self._cached_uniformity_pct = compute_uniformity_pct(
+                positive_speeds
+            )
+            self._cached_surface_profile = compute_surface_speed_profile(
+                positive_speeds
+            )
+            self._last_surface_analysis_time = now
+            self._surface_analysis_ready = True
+
+            if scan_completed and not scan_running:
+                self._surface_analysis_finalized = True
+
+        unif_pct = self._cached_uniformity_pct
+        surf_prof = self._cached_surface_profile
+        has_positive_speeds = (
+            positive_count > 0
+            or (
+                not has_incremental_stats
+                and self._cached_surface_profile is not None
+                and self._cached_surface_profile["peak_ref"] > 0
+            )
+        )
+
+        if has_positive_speeds and surf_prof is not None:
+            prog = float(snap.get("progress_pct") or 0.0) if isinstance(snap, dict) else 0.0
+            is_finished = prog >= 99.9
+            has_anomaly = False
+            is_construction = False
+
+            if self.tr.lang == "pl":
+                summary_txt = (
+                    f"<b>Strefy powierzchni:</b> szczyt ~{surf_prof['high_pct']:.1f}% ({surf_prof['high_avg']:.0f} MB/s) · "
+                    f"średnie {surf_prof['mid_pct']:.1f}% ({surf_prof['mid_avg']:.0f} MB/s) · "
+                    f"niskie {surf_prof['low_pct']:.1f}% ({surf_prof['low_avg']:.0f} MB/s)"
+                )
+                if is_construction:
+                    summary_txt += (
+                        " — <b>KAT:</b> przebieg odpowiada prawdopodobnie buforowi / konstrukcji nośnika lub połączenia."
+                    )
+                if has_anomaly:
+                    summary_txt += (
+                        " — <b>KAT (anomalia):</b> wykryto odchylenie wymagające diagnostyki (sprawdź LBA, S.M.A.R.T. i logi)."
+                    )
+                elif is_finished and surf_prof["degraded_over_20pct"] and not is_construction:
+                    summary_txt += (
+                        " — <b>Uwaga (&gt;20% poniżej szczytu):</b> po zakończeniu skanu bez potwierdzonej anomalii "
+                        "warto sprawdzić diagnostykę i ewentualne czynności serwisowe nośnika."
+                    )
+            else:
+                summary_txt = (
+                    f"<b>Surface bands:</b> peak ~{surf_prof['high_pct']:.1f}% ({surf_prof['high_avg']:.0f} MB/s) · "
+                    f"mid {surf_prof['mid_pct']:.1f}% ({surf_prof['mid_avg']:.0f} MB/s) · "
+                    f"low {surf_prof['low_pct']:.1f}% ({surf_prof['low_avg']:.0f} MB/s)"
+                )
+                if is_construction:
+                    summary_txt += (
+                        " — <b>KAT:</b> profile likely reflects drive buffer/design or connection characteristics."
+                    )
+                if has_anomaly:
+                    summary_txt += (
+                        " — <b>KAT (anomaly):</b> detected a pattern requiring diagnostics (check LBA, S.M.A.R.T., and logs)."
+                    )
+                elif is_finished and surf_prof["degraded_over_20pct"] and not is_construction:
+                    summary_txt += (
+                        " — <b>Notice (&gt;20% below peak):</b> scan complete without confirmed anomaly; "
+                        "review diagnostics and any service actions carefully."
+                    )
+            self.lbl_surface_summary.setText(summary_txt)
+        else:
+            self.lbl_surface_summary.setText("")
 
         self.lbl_count.setText(self.tr.t("chart_samples_count", count=count))
         self.lbl_avg.setText(self.tr.t("chart_avg_lat", avg=avg))
         self.lbl_max.setText(self.tr.t("chart_max_lat", max_val=max_val))
 
         blk_bytes = int(snap.get("block_size") or 0)
-        blk_txt = f"{blk_bytes // 1024} KiB" if 0 < blk_bytes < 1024 * 1024 else (f"{blk_bytes // (1024 * 1024)} MiB" if blk_bytes >= 1024 * 1024 else "-")
+        blk_txt = (
+            f"{blk_bytes // 1024} KiB"
+            if 0 < blk_bytes < 1024 * 1024
+            else (f"{blk_bytes // (1024 * 1024)} MiB" if blk_bytes >= 1024 * 1024 else "-")
+        )
+        prof_txt = str(snap.get("profile_label") or "-")
+        thr_val = float(snap.get("slow_threshold_ms") or 0.0)
+
         if self.tr.lang == "pl":
             self.lbl_speed_min.setText(f"<b>Min:</b> {s_min:.1f} MB/s")
             self.lbl_speed_max.setText(f"<b>Max:</b> {s_max:.1f} MB/s")
             self.lbl_speed_avg.setText(f"<b>Śr.:</b> {s_avg:.1f} MB/s")
-            prof_txt = str(snap.get("profile_label") or "-")
-            thr_val = float(snap.get("slow_threshold_ms") or 0.0)
+            self.lbl_uniformity.setText(f"<b>Równomierność:</b> {unif_pct:.1f}%")
             self.lbl_block.setText(f"<b>Blok:</b> {blk_txt}")
             self.lbl_profile.setText(f"<b>Profil:</b> {prof_txt} ({thr_val:.1f} ms)")
         else:
             self.lbl_speed_min.setText(f"<b>Min:</b> {s_min:.1f} MB/s")
             self.lbl_speed_max.setText(f"<b>Max:</b> {s_max:.1f} MB/s")
             self.lbl_speed_avg.setText(f"<b>Avg:</b> {s_avg:.1f} MB/s")
-            prof_txt = str(snap.get("profile_label") or "-")
-            thr_val = float(snap.get("slow_threshold_ms") or 0.0)
+            self.lbl_uniformity.setText(f"<b>Uniformity:</b> {unif_pct:.1f}%")
             self.lbl_block.setText(f"<b>Block:</b> {blk_txt}")
             self.lbl_profile.setText(f"<b>Profile:</b> {prof_txt} ({thr_val:.1f} ms)")
 
         thresholds = _chart_thresholds(
             block_size=blk_bytes or 65536,
-            slow_threshold_ms=float(snap.get("slow_threshold_ms") or 0.0),
+            slow_threshold_ms=thr_val,
         )
         self.canvas.thresholds = thresholds
         t1, t2, t3, t4 = thresholds
@@ -496,20 +822,11 @@ class ChartTab(QWidget):
             f">{t4:g}ms",
             "UNC",
         ]
-        counts = [0] * 6
-        for s in samples:
-            if s.status == "UNC":
-                counts[5] += 1
-            elif s.latency_ms <= t1:
-                counts[0] += 1
-            elif s.latency_ms <= t2:
-                counts[1] += 1
-            elif s.latency_ms <= t3:
-                counts[2] += 1
-            elif s.latency_ms <= t4:
-                counts[3] += 1
-            else:
-                counts[4] += 1
+        stored_buckets = snap.get("buckets") or {}
+        counts = [
+            int(stored_buckets.get(key, 0))
+            for key in ("<=5ms", "<=20ms", "<=50ms", "<=150ms", ">150ms", "UNC")
+        ]
 
         for idx, ((base_key, _color_hex), dyn_key, cnt) in enumerate(zip(LEGEND_SPECS, dyn_keys, counts)):
             lbl = self.bucket_labels.get(base_key)

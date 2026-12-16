@@ -18,7 +18,140 @@ from io_scanner import DirectIoScanner, ScanConfig
 from smart_reader import refresh_device_smart_into_store
 from ui.main_window import MainWindow
 from ui.summary_dialog import ScanSummaryDialog
+from core.rwa_adapter import snap_to_rwa
 from update_checker import start_background_update_check
+
+
+def build_disk_report(dev: str, snap: dict | None = None) -> dict:
+    snap_data = dict(snap or {})
+    samples = list(snap_data.get("samples") or [])
+    count = len(samples)
+
+    latencies = [float(getattr(s, "latency_ms", 0.0) or 0.0) for s in samples]
+    speeds = [
+        float(getattr(s, "throughput_mbs", 0.0) or 0.0)
+        for s in samples
+        if float(getattr(s, "throughput_mbs", 0.0) or 0.0) > 0.05
+    ]
+    unc_count = sum(
+        1 for s in samples if str(getattr(s, "status", "OK") or "OK").upper() == "UNC"
+    )
+
+    avg_lat = (sum(latencies) / count) if count else 0.0
+    max_lat = max(latencies, default=0.0)
+    min_spd = min(speeds, default=0.0)
+    max_spd = max(speeds, default=0.0)
+    avg_spd = (sum(speeds) / len(speeds)) if speeds else 0.0
+
+    kat_report = None
+    try:
+        from data_layer.kat_classifier import run_kat_analysis
+        kat_report = run_kat_analysis(samples, snap=snap_data)
+    except Exception:
+        kat_report = None
+
+    report: dict = {
+        "device": str(dev or snap_data.get("selected_device") or ""),
+        "samples_count": count,
+        "progress_pct": float(snap_data.get("progress_pct") or 0.0),
+        "block_size": int(snap_data.get("block_size") or 0),
+        "profile_label": str(snap_data.get("profile_label") or "-"),
+        "avg_latency_ms": round(avg_lat, 2),
+        "max_latency_ms": round(max_lat, 2),
+        "min_throughput_mbs": round(min_spd, 1),
+        "max_throughput_mbs": round(max_spd, 1),
+        "avg_throughput_mbs": round(avg_spd, 1),
+        "unc_count": unc_count,
+        "kat": kat_report,
+    }
+
+    try:
+        from ui.tab_chart import compute_surface_speed_profile, compute_uniformity_pct
+        report["uniformity_pct"] = compute_uniformity_pct(speeds)
+        report["surface_profile"] = compute_surface_speed_profile(speeds)
+    except Exception:
+        pass
+
+    from data_layer.kat_classifier import run_kat_analysis
+    def _collect_macacz_metadata() -> dict:
+        info: dict = {}
+        if isinstance(snap_data, dict):
+            for k in (
+                "access_mode",
+                "scan_mode",
+                "io_op",
+                "drive_type",
+                "is_usb",
+                "start_lba",
+                "end_lba",
+                "total_bytes",
+                "logical_block_size",
+                "device",
+            ):
+                if k in snap_data and snap_data.get(k) is not None:
+                    info[k] = snap_data.get(k)
+
+        dev_path = info.get("device") or (snap_data.get("device") if isinstance(snap_data, dict) else None)
+        if dev_path:
+            try:
+                import macacz as _macacz
+                inspect_fn = getattr(_macacz, "inspect_device", None)
+                if callable(inspect_fn):
+                    mac_obj = inspect_fn(dev_path)
+                    if mac_obj is not None:
+                        mac_dict = mac_obj.to_dict() if callable(getattr(mac_obj, "to_dict", None)) else {}
+                        if isinstance(mac_dict, dict):
+                            for k, v in mac_dict.items():
+                                if v is not None and k not in info:
+                                    info[k] = v
+                        for attr in (
+                            "device",
+                            "base_device",
+                            "drive_type",
+                            "connection",
+                            "bus_detail",
+                            "protocol",
+                            "rotational",
+                            "logical_sector_bytes",
+                            "physical_sector_bytes",
+                            "size_bytes",
+                            "model",
+                        ):
+                            val = getattr(mac_obj, attr, None)
+                            if val is not None and info.get(attr) is None:
+                                info[attr] = val
+                        if callable(getattr(mac_obj, "is_usb", None)):
+                            info["is_usb"] = bool(mac_obj.is_usb())
+                        elif str(info.get("connection") or "").lower() == "usb":
+                            info["is_usb"] = True
+            except Exception:
+                pass
+
+        if info.get("logical_block_size") is None and info.get("logical_sector_bytes") is not None:
+            info["logical_block_size"] = info["logical_sector_bytes"]
+        if info.get("total_bytes") is None and info.get("size_bytes") is not None:
+            info["total_bytes"] = info["size_bytes"]
+
+        mode_raw = str(info.get("access_mode") or info.get("scan_mode") or "").lower()
+        if "rand" in mode_raw or "los" in mode_raw:
+            info["access_mode"] = "random"
+        elif "seq" in mode_raw or "sekw" in mode_raw:
+            info["access_mode"] = "sequential"
+
+        op_raw = str(info.get("io_op") or "").lower()
+        if "write" in op_raw or "zapis" in op_raw:
+            info["io_op"] = "write"
+        elif "read" in op_raw or "odczyt" in op_raw:
+            info["io_op"] = "read"
+
+        if "is_usb" in info:
+            info["is_usb"] = bool(info["is_usb"])
+
+        return info
+
+    macacz_info = _collect_macacz_metadata()
+    kat_report = run_kat_analysis(samples, snap=snap_data, macacz_info=macacz_info)
+    return report
 
 
 class _ScannerNotifier(QObject):
@@ -170,7 +303,10 @@ def main() -> int:
         snap = store.snapshot_for_ui()
         dev = str(snap.get("selected_device") or "")
         rep = _get_or_load_report(dev)
-        ts = str(rep.get("generated_at") or "") if isinstance(rep, dict) else ""
+        ts = ""
+        if isinstance(rep, dict):
+            meta = rep.get("meta") if isinstance(rep.get("meta"), dict) else {}
+            ts = str(rep.get("generated_at") or meta.get("created_at") or "")
         window.set_summary_available(dev or None, rep is not None, ts)
 
     def _show_report_dialog(
@@ -190,7 +326,11 @@ def main() -> int:
             if rep is None:
                 return
             snap = dict(store.snapshot_for_ui())
-            snap.setdefault("random_sample_count", window.current_random_sample_count())
+            snap_device = str(snap.get("selected_device") or "")
+            if snap_device != str(dev_path):
+                snap = {}
+            else:
+                snap.setdefault("random_sample_count", window.current_random_sample_count())
             _show_report_dialog(dev_path, report_dict=rep, snap=snap)
         except Exception as exc:
             print(f"[Kitty-DiskLab2] Błąd otwierania raportu dla {dev_path}: {exc}", file=sys.stderr)
@@ -209,11 +349,28 @@ def main() -> int:
             if not samples or not dev:
                 return
             snap["selected_device"] = dev
-            disk_rep = build_disk_report(dev, snap)
-            save_disk_report(dev, disk_rep)
+
+            # Pełna prezentacja pozostaje osobną warstwą dokumentu.
+            presentation_dialog = ScanSummaryDialog(
+                snap, lang=translator.lang, parent=window
+            )
+            presentation = presentation_dialog.report_data
+
+            # Kanoniczny rekord RWA jest głównym dokumentem JSON.
+            rwa = snap_to_rwa(snap, run_kat=True)
+            disk_rep = dict(rwa)
+            disk_rep["presentation"] = presentation
+
+            _autosave_report_json(dev, disk_rep)
             reports_by_device[dev] = disk_rep
             _sync_summary_button()
-            _show_report_dialog(dev, report_dict=disk_rep, snap=snap)
+
+            # Wykorzystujemy już utworzony dialog — bez tworzenia drugiego okna.
+            presentation_dialog.report_data = disk_rep
+            presentation_dialog.txt_report.setPlainText(
+                presentation_dialog._format_readable_report(disk_rep)
+            )
+            presentation_dialog.exec()
         except Exception as exc:
             print(f"[Kitty-DiskLab2] Błąd generowania/zapisu raportu: {exc}", file=sys.stderr)
     notifier.scan_finished_naturally.connect(_on_scan_finished_naturally)
@@ -222,23 +379,32 @@ def main() -> int:
     orig_set_running = store.set_scan_running
     orig_append_batch = store.append_scan_batch
 
-    def _emit_running_transition(was_running: bool, now_running: bool) -> None:
-        if was_running and not now_running and not manual_stop:
+    def _emit_running_transition(
+        was_running: bool,
+        now_running: bool,
+        scan_completed: bool,
+    ) -> None:
+        if (
+            was_running
+            and not now_running
+            and not manual_stop
+            and scan_completed
+        ):
             notifier.scan_finished_naturally.emit()
         else:
             notifier.sync_summary_requested.emit()
 
     def _wrapped_set_running(running: bool) -> None:
-        was_running = bool(store.snapshot_for_ui().get("scan_running"))
+        was_running, _ = store.scan_state_flags()
         orig_set_running(running)
-        now_running = bool(store.snapshot_for_ui().get("scan_running"))
-        _emit_running_transition(was_running, now_running)
+        now_running, scan_completed = store.scan_state_flags()
+        _emit_running_transition(was_running, now_running, scan_completed)
 
     def _wrapped_append_scan_batch(batch, progress_pct, eta_text, running=None):
-        was_running = bool(store.snapshot_for_ui().get("scan_running"))
+        was_running, _ = store.scan_state_flags()
         orig_append_batch(batch, progress_pct, eta_text, running=running)
-        now_running = bool(store.snapshot_for_ui().get("scan_running"))
-        _emit_running_transition(was_running, now_running)
+        now_running, scan_completed = store.scan_state_flags()
+        _emit_running_transition(was_running, now_running, scan_completed)
 
     store.set_scan_running = _wrapped_set_running  # type: ignore[method-assign]
     store.append_scan_batch = _wrapped_append_scan_batch  # type: ignore[method-assign]

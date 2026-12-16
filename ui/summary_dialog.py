@@ -23,8 +23,70 @@ from PySide6.QtWidgets import (
 )
 
 from ui.about_dialog import load_app_icon
+try:
+    from core.rwa_adapter import snap_to_rwa, _to_json_value
+except Exception:
+    def snap_to_rwa(snap, run_kat=True):
+        return {}
 
-# Orientacyjne, uśrednione punkty odniesienia dla klas nośników (do szybkiego porównania)
+try:
+    from core.report_generator import ReportGenerator
+except Exception:
+    ReportGenerator = None  # type: ignore[assignment]
+
+def _build_json_export_payload(
+    report_data: Any,
+    snap: Any = None,
+) -> dict[str, Any]:
+    """Buduje eksport: kanoniczny RWA v1 na root, raport UI w presentation."""
+    report = report_data if isinstance(report_data, dict) else {}
+
+    rwa = report.get("rwa")
+    is_valid_rwa = (
+        isinstance(rwa, dict)
+        and rwa.get("schema_version") == 1
+        and isinstance(rwa.get("device"), dict)
+        and isinstance(rwa.get("scan"), dict)
+        and isinstance(rwa.get("measurements"), dict)
+        and isinstance(rwa.get("metrics"), dict)
+    )
+
+    if not is_valid_rwa and isinstance(snap, dict) and snap:
+        try:
+            candidate = snap_to_rwa(snap, run_kat=True)
+        except Exception:
+            candidate = {}
+        if (
+            isinstance(candidate, dict)
+            and candidate.get("schema_version") == 1
+            and isinstance(candidate.get("device"), dict)
+            and isinstance(candidate.get("scan"), dict)
+            and isinstance(candidate.get("measurements"), dict)
+            and isinstance(candidate.get("metrics"), dict)
+        ):
+            rwa = candidate
+            is_valid_rwa = True
+
+    if not is_valid_rwa:
+        # Brak wiarygodnego RWA: zachowujemy dotychczasowy format legacy.
+        converted = _to_json_value(report)
+        return converted if isinstance(converted, dict) else {}
+
+    root = _to_json_value(rwa)
+    presentation_source = {
+        key: value for key, value in report.items() if key != "rwa"
+    }
+    presentation = _to_json_value(presentation_source)
+
+    if not isinstance(root, dict):
+        return _to_json_value(report)
+
+    root["presentation"] = (
+        presentation if isinstance(presentation, dict) else {}
+    )
+    return root
+
+
 CLASS_BENCHMARKS: dict[str, dict[str, Any]] = {
     "nvme": {
         "label_pl": "NVMe SSD (typowe wartości referencyjne)",
@@ -543,6 +605,18 @@ def _build_smart_full_dump(snap: dict[str, Any], smart_highlights: dict[str, Any
     }
 
 
+def _to_jsonable(obj: Any) -> Any:
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, dict):
+        return {str(k): _to_jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_jsonable(x) for x in obj]
+    if hasattr(obj, "__dict__"):
+        return {str(k): _to_jsonable(v) for k, v in vars(obj).items() if not str(k).startswith("_")}
+    return str(obj)
+
+
 def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(r, dict) or not isinstance(snap, dict):
         return r
@@ -551,55 +625,40 @@ def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[st
     spd = dict(sec.get("speed_mbs") or {})
     lat = dict(sec.get("latency_ms") or {})
     cnt = dict(sec.get("counts") or {})
-    samples = snap.get("samples") or []
+    _rwa_obj = r.get("rwa") if isinstance(r.get("rwa"), dict) else snap_to_rwa(snap, run_kat=True)
+    if isinstance(_rwa_obj, dict):
+        r.setdefault("rwa", _rwa_obj)
+        if "kat" not in r and isinstance(_rwa_obj.get("analyses"), dict):
+            r["kat"] = _rwa_obj["analyses"].get("kat")
+    _m = _rwa_obj.get("metrics") if isinstance(_rwa_obj, dict) and isinstance(_rwa_obj.get("metrics"), dict) else {}
+    _coverage = _m.get("coverage") if isinstance(_m.get("coverage"), dict) else {}
+    _mc = _coverage.get("counts") if isinstance(_coverage.get("counts"), dict) else {}
+    _tp = _m.get("throughput") if isinstance(_m.get("throughput"), dict) else {}
+    _lt = _m.get("latency") if isinstance(_m.get("latency"), dict) else {}
+    _ms = {
+        "min": _tp.get("min_mbs"),
+        "avg": _tp.get("avg_mbs"),
+        "max": _tp.get("max_mbs"),
+    }
+    _ml = {
+        "min": _lt.get("min_ms"),
+        "avg": _lt.get("avg_ms"),
+        "max": _lt.get("max_ms"),
+    }
 
-    speeds: list[float] = []
-    lats: list[float] = []
-    ok_c = slow_c = unc_c = 0
-
-    for s in samples:
-        st = getattr(s, "status", None) if not isinstance(s, dict) else s.get("status")
-        st_u = str(st or "").upper()
-        if st_u == "OK":
-            ok_c += 1
-        elif st_u == "SLOW":
-            slow_c += 1
-        elif st_u == "UNC":
-            unc_c += 1
-
-        for attr in ("throughput_mbs", "speed_mbs", "mb_s"):
-            raw_sp = getattr(s, attr, None) if not isinstance(s, dict) else s.get(attr)
-            sp = _safe_float(raw_sp)
-            if sp is not None and sp > 0:
-                speeds.append(sp)
-                break
-
-        for attr in ("latency_ms", "ms"):
-            raw_lt = getattr(s, attr, None) if not isinstance(s, dict) else s.get(attr)
-            lt = _safe_float(raw_lt)
-            if lt is not None and lt >= 0:
-                lats.append(lt)
-                break
-
-    if (ok_c + slow_c + unc_c) > 0 and (
-        int(cnt.get("OK", 0)) == 0 and int(cnt.get("SLOW", 0)) == 0 and int(cnt.get("UNC", 0)) == 0
-    ):
-        cnt = {"OK": ok_c, "SLOW": slow_c, "UNC": unc_c}
-        r["samples_total"] = ok_c + slow_c + unc_c
-
-    if speeds and float(spd.get("avg") or 0.0) == 0.0:
-        spd = {
-            "min": round(min(speeds), 2),
-            "avg": round(sum(speeds) / len(speeds), 2),
-            "max": round(max(speeds), 2),
+    if _mc:
+        cnt = {
+            "OK": int(_mc.get("OK", _mc.get("ok", cnt.get("OK", 0))) or 0),
+            "SLOW": int(_mc.get("SLOW", _mc.get("slow", cnt.get("SLOW", 0))) or 0),
+            "UNC": int(_mc.get("UNC", _mc.get("unc", cnt.get("UNC", 0))) or 0),
         }
+        r["samples_total"] = int(_mc.get("total", sum(cnt.values())) or sum(cnt.values()))
 
-    if lats and float(lat.get("avg") or 0.0) == 0.0:
-        lat = {
-            "min": round(min(lats), 2),
-            "avg": round(sum(lats) / len(lats), 2),
-            "max": round(max(lats), 2),
-        }
+    if _ms and float(spd.get("avg") or 0.0) == 0.0:
+        spd = {k: _ms[k] for k in ("min", "avg", "max") if _ms.get(k) is not None} or spd
+
+    if _ml and float(lat.get("avg") or 0.0) == 0.0:
+        lat = {k: _ml[k] for k in ("min", "avg", "max") if _ml.get(k) is not None} or lat
 
     cap_gb = _safe_float(r.get("capacity_gb"))
     if not cap_gb or cap_gb <= 0:
@@ -649,6 +708,39 @@ def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[st
         spare_threshold=_safe_float(sh.get("available_spare_threshold")),
     )
     r["smart_full_dump"] = _build_smart_full_dump(snap, sh)
+    if not r.get("device"):
+        r["device"] = str(snap.get("device") or snap.get("selected_device") or "")
+    if not r.get("generated_at"):
+        r["generated_at"] = str(snap.get("generated_at") or snap.get("timestamp") or datetime.now().isoformat())
+    if r.get("scanned_bytes") is None:
+        sb = _safe_float(snap.get("scanned_bytes"))
+        if sb is None:
+            samples = snap.get("samples") or []
+            bs = _safe_float(snap.get("block_size")) or 0.0
+            sb = len(samples) * bs if bs > 0 else 0.0
+        r["scanned_bytes"] = int(sb)
+    if not isinstance(r.get("sectors_estimate"), dict):
+        sb_int = int(r.get("scanned_bytes") or 0)
+        r["sectors_estimate"] = {
+            "sector_512": sb_int // 512,
+            "sector_4096": sb_int // 4096,
+        }
+    sec_out = dict(r.get("sections") or {})
+    if not isinstance(sec_out.get("uptime_estimate"), dict):
+        is_pl_l = str(r.get("lang") or snap.get("lang") or "pl").lower().startswith("pl")
+        sec_out["uptime_estimate"] = {
+            "label": "Szacunek orientacyjny" if is_pl_l else "Indicative estimate",
+            "detail": "Brak twardych oznak degradacji." if is_pl_l else "No hard degradation signs.",
+        }
+        r["sections"] = sec_out
+    _rwa_tot = _mc.get("total") if isinstance(_mc, dict) else None
+    _cnt_tot = sum(int(cnt.get(k, 0) or 0) for k in ("OK", "SLOW", "UNC")) if isinstance(cnt, dict) else 0
+    _snap_samples = snap.get("samples") if isinstance(snap.get("samples"), (list, tuple)) else ()
+    _resolved_tot = _rwa_tot if _rwa_tot is not None else (_cnt_tot or len(_snap_samples))
+    if int(_resolved_tot or 0) > 0 or "samples_total" not in r:
+        r["samples_total"] = int(_resolved_tot or 0)
+    if "rwa" in r and isinstance(r["rwa"], dict):
+        r["rwa"] = _to_jsonable(r["rwa"])
     return r
 
 
@@ -727,11 +819,12 @@ class ScanSummaryDialog(QDialog):
         cls_key = _detect_class_key(prof_lbl, dev_path)
         bench = CLASS_BENCHMARKS.get(cls_key, CLASS_BENCHMARKS["ssd"])
 
-        started_ts = snap.get("scan_started_epoch")
+        duration_value = snap.get("scan_duration_sec")
         try:
             duration_s: float | None = (
-                round(max(0.0, datetime.now().timestamp() - float(started_ts)), 1)
-                if started_ts
+                round(max(0.0, float(duration_value)), 1)
+                if snap.get("scan_completed")
+                and duration_value is not None
                 else None
             )
         except (TypeError, ValueError):
@@ -1081,9 +1174,26 @@ class ScanSummaryDialog(QDialog):
                 _push(connection, s_conn, f"{lpl if is_pl else len_}: {int(cval)}")
         if "USB" in profile_txt.upper() and (connection or slow_n > 0 or ata_log):
             _push(connection, s_conn, "Połączenie przez USB / adapter zewnętrzny (możliwy wpływ przewodu, portu lub mostka)" if is_pl else "USB / external bridge connection (cable, port, or bridge may affect transfers)")
+        counts = r.get("sections", {}).get("counts", {})
+        counts_total = (
+            sum(int(counts.get(k, 0) or 0) for k in ("OK", "SLOW", "UNC"))
+            if isinstance(counts, dict) else 0
+        )
+        try:
+            samples_total = max(int(r.get("samples_total") or 0), counts_total)
+        except (TypeError, ValueError):
+            samples_total = counts_total
+
         is_critical = unc_n > 0 or status_raw in ("CRITICAL", "FAILED") or (isinstance(score_val, (int, float)) and score_val < 45) or (bool(smart_deg) and bool(ata_log))
         has_any_issue = bool(surface or ata_log or smart_deg or connection)
-        code = "CRITICAL" if is_critical else ("WARNING" if has_any_issue else "HEALTHY")
+        if is_critical:
+            code = "CRITICAL"
+        elif has_any_issue:
+            code = "WARNING"
+        elif samples_total <= 0:
+            code = "UNKNOWN"
+        else:
+            code = "HEALTHY"
         return {"code": code, "verdict": code, "surface": surface, "ata_log": ata_log, "smart_deg": smart_deg, "connection": connection}
 
 
@@ -1140,11 +1250,106 @@ class ScanSummaryDialog(QDialog):
         finally:
             doc.blockSignals(False)
 
+    def _get_report_mode(self) -> str:
+        for attr in ("report_mode", "_report_mode", "detail_mode", "_detail_mode", "view_mode", "_view_mode"):
+            val = getattr(self, attr, None)
+            if callable(val):
+                try:
+                    val = val()
+                except Exception:
+                    val = None
+            if isinstance(val, str) and val.strip():
+                low = val.strip().lower()
+                if low in ("adv", "advanced", "full", "detailed", "szczegolowy", "szczegółowy"):
+                    return "advanced"
+                if low in ("basic", "podstawowy", "simple"):
+                    return "basic"
+        for cb_name in ("advanced_chk", "chk_advanced", "adv_mode_chk", "mode_toggle"):
+            cb = getattr(self, cb_name, None)
+            if cb is not None and hasattr(cb, "isChecked"):
+                try:
+                    return "advanced" if cb.isChecked() else "basic"
+                except Exception:
+                    pass
+        return "basic"
+
+    def _refresh_report_views(self) -> None:
+        if not isinstance(getattr(self, "report_data", None), dict):
+            return
+        rendered = self._format_readable_report(self.report_data)
+        self.report_data["readable_text"] = rendered
+        for attr in ("summary_edit", "report_edit", "txt_report", "text_edit", "details_edit", "preview_edit"):
+            w = getattr(self, attr, None)
+            if w is not None and hasattr(w, "setPlainText"):
+                try:
+                    w.setPlainText(rendered)
+                except Exception:
+                    pass
+
     def _format_readable_report(self, r: dict[str, Any] | None = None) -> str:
         r = r if isinstance(r, dict) else (getattr(self, "report_data", None) or {})
         tr_obj = getattr(self, "tr", None)
         tr_lang = getattr(tr_obj, "lang", None) if (tr_obj is not None and not callable(tr_obj)) else None
         raw_lang = getattr(self, "lang", None) or getattr(self, "_lang", None) or tr_lang or r.get("lang") or "pl"
+        lang_key = "en" if str(raw_lang).strip().lower().startswith("en") else "pl"
+        mode_key = self._get_report_mode()
+
+        # Nowy format: kanoniczne RWA na root, prezentacja osobno.
+        if (
+            r.get("schema_version") == 1
+            and isinstance(r.get("device"), dict)
+            and isinstance(r.get("scan"), dict)
+            and isinstance(r.get("metrics"), dict)
+            and isinstance(r.get("measurements"), dict)
+        ):
+            root_rwa = r
+            presentation = r.get("presentation")
+            if isinstance(presentation, dict):
+                r = dict(presentation)
+                r["rwa"] = root_rwa
+            else:
+                r = {"rwa": root_rwa}
+
+        rwa_obj = r.get("rwa") if isinstance(r.get("rwa"), dict) else None
+        if not isinstance(rwa_obj, dict):
+            snap_src = getattr(self, "snap", None) if isinstance(getattr(self, "snap", None), dict) else None
+            if snap_src is None and isinstance(r.get("snap"), dict):
+                snap_src = r["snap"]
+            if isinstance(snap_src, dict):
+                rwa_obj = snap_to_rwa(snap_src, run_kat=True)
+
+        if ReportGenerator is not None and isinstance(rwa_obj, dict) and rwa_obj:
+            payload = dict(rwa_obj)
+            if isinstance(r.get("kat"), dict):
+                analyses = dict(payload.get("analyses") or {})
+                analyses["kat"] = r["kat"]
+                payload["analyses"] = analyses
+            generated = ReportGenerator().generate(payload, language=lang_key, mode=mode_key)
+            if isinstance(generated, dict) and isinstance(generated.get("markdown"), str) and generated["markdown"].strip():
+                md = generated["markdown"]
+                extra_sections: list[str] = []
+                recs = r.get("recommendations") or []
+                if recs and ("Rekomendacje" not in md and "Recommendations" not in md):
+                    rec_title = "## Rekomendacje" if lang_key == "pl" else "## Recommendations"
+                    extra_sections.append(rec_title + "\n" + "\n".join(f"- {item}" for item in recs))
+                # Layer 3 diagnostics extra section
+                _l3 = (r.get("kat") or {}).get("layer3_diagnostics") or []
+                if _l3:
+                    _hdr = "Warstwa 3" if lang_key == "pl" else "Layer 3"
+                    _lines = [f"### {_hdr}"]
+                    for _d in _l3:
+                        _loc = (_d.get("location") or {}).get("label", "-")
+                        _cls = _d.get("classification", "-")
+                        _lines.append(f"- {_cls}: {_loc}")
+                        _rat = _d.get("rationale_pl") if lang_key == "pl" else _d.get("rationale_en")
+                        if _rat:
+                            _lines.append(f"  > {_rat}")
+                    extra_sections.append(chr(10).join(_lines))
+                if extra_sections:
+                    md = md.rstrip() + "\n\n" + "\n\n".join(extra_sections) + "\n"
+                rg_md = md
+
+
         is_pl = str(raw_lang).lower().startswith("pl")
         sec = r.get("sections") or {}
         spd = sec.get("speed_mbs") or {"min": 0.0, "avg": 0.0, "max": 0.0}
@@ -1194,6 +1399,67 @@ class ScanSummaryDialog(QDialog):
         unc_n = int(cnt.get("UNC", 0))
         ok_n = int(cnt.get("OK", 0))
         tot_n = int(r.get("samples_total", ok_n + slow_n + unc_n))
+
+        def _format_kat_section(is_polish: bool) -> str:
+            snap_data = getattr(self, "snap", None)
+            if not isinstance(snap_data, dict):
+                snap_data = {}
+
+            kat = _extract_kat_section(snap_data, r, is_polish)
+            if not kat["available"]:
+                return ""
+
+            if is_polish:
+                lines = [
+                    "## Diagnostyka KAT",
+                    f"- Klasyfikacja: {kat['primary_classification']}",
+                    f"- Pewność: {kat['confidence_str']}",
+                    f"- Zakres LBA: {kat['lba_range']}",
+                ]
+                if kat["layer3_diagnostics"]:
+                    lines.append("\n### Warstwa 3")
+                    for item in kat["layer3_diagnostics"]:
+                        lines.append(
+                            f"- {item['classification']} "
+                            f"({item['category']}, {item['severity']}): "
+                            f"{item['location_label']}"
+                        )
+                        if item["confidence"] is not None:
+                            lines.append(f"  - Pewność: {item['confidence']:.2f}")
+                        if item["rationale"]:
+                            lines.append(f"  - Uzasadnienie: {item['rationale']}")
+                        if item["next_step"]:
+                            lines.append(f"  - Następny krok: {item['next_step']}")
+                if kat["limitations"]:
+                    lines.append("\n### Ograniczenia")
+                    lines.extend(f"- {item}" for item in kat["limitations"])
+            else:
+                lines = [
+                    "## KAT diagnostics",
+                    f"- Classification: {kat['primary_classification']}",
+                    f"- Confidence: {kat['confidence_str']}",
+                    f"- LBA range: {kat['lba_range']}",
+                ]
+                if kat["layer3_diagnostics"]:
+                    lines.append("\n### Layer 3")
+                    for item in kat["layer3_diagnostics"]:
+                        lines.append(
+                            f"- {item['classification']} "
+                            f"({item['category']}, {item['severity']}): "
+                            f"{item['location_label']}"
+                        )
+                        if item["confidence"] is not None:
+                            lines.append(f"  - Confidence: {item['confidence']:.2f}")
+                        if item["rationale"]:
+                            lines.append(f"  - Rationale: {item['rationale']}")
+                        if item["next_step"]:
+                            lines.append(f"  - Next step: {item['next_step']}")
+                if kat["limitations"]:
+                    lines.append("\n### Limitations")
+                    lines.extend(f"- {item}" for item in kat["limitations"])
+
+            return "\n\n" + "\n".join(lines) + "\n"
+
         if is_pl:
             status_raw = str(smart.get("health_status") or smart.get("status") or "").upper()
             verdict_pl = (
@@ -1228,11 +1494,19 @@ class ScanSummaryDialog(QDialog):
             gen_date = str(r.get("generated_at") or "").split("T")[0]
             slow_n = int(cnt.get("SLOW", 0))
             unc_n = int(cnt.get("UNC", 0))
-            unc_bullet = (f"- Wykryto błędy odczytu danych (UNC: {unc_n})." if unc_n > 0 else f"- Nie wykryto błędów odczytu danych (UNC: {unc_n}).")
+            if tot_n <= 0:
+                unc_bullet = "- Brak danych skanu — nie można ocenić błędów odczytu."
+            elif unc_n > 0:
+                unc_bullet = f"- Wykryto błędy odczytu danych (UNC: {unc_n})."
+            else:
+                unc_bullet = "- Nie wykryto błędów odczytu danych w zbadanych próbkach (UNC: 0)."
             ok_n = int(cnt.get("OK", 0))
             tot_n = int(r.get("samples_total", ok_n + slow_n + unc_n))
 
-            if slow_n == 1:
+            if tot_n <= 0:
+                slow_bullet = "- Brak danych skanu — nie można ocenić czasów odczytu."
+                slow_note_3 = "Nie wykonano pomiarów odczytu — brak podstaw do oceny czasu dostępu i prędkości."
+            elif slow_n == 1:
                 slow_bullet = "- Wystąpił jeden wolniejszy odczyt, który nie przesądza o uszkodzeniu dysku."
                 slow_note_3 = (
                     "Jedna próbka wykazała wolniejszy odczyt. "
@@ -1275,79 +1549,82 @@ class ScanSummaryDialog(QDialog):
             elif _sig_pl["code"] == "WARNING":
                 verdict_pl = "WYMAGA UWAGI"
                 rekomendacja_txt = "KONTROLA, KOPIA ZAPASOWA I EWENTUALNA WYMIANA"
+            elif _sig_pl["code"] == "UNKNOWN":
+                verdict_pl = "NIEOCENIONY — BRAK DANYCH SKANU"
+                rekomendacja_txt = "WYKONAJ SKAN POWIERZCHNI PRZED OCENĄ DYSKU"
             else:
                 verdict_pl = "DOBRY"
                 rekomendacja_txt = "DYSK MOŻE BYĆ NADAL UŻYTKOWANY"
             _cat_pl = "\n".join([
-                f"- Powierzchnia (skan): {", ".join(_sig_pl["surface"]) if _sig_pl["surface"] else "brak błędów/spowolnień"}",
+                f"- Powierzchnia (skan): {", ".join(_sig_pl["surface"]) if _sig_pl["surface"] else ("brak danych skanu" if _sig_pl["code"] == "UNKNOWN" else "brak błędów/spowolnień")}",
                 f"- Dziennik ATA: {", ".join(_sig_pl["ata_log"]) if _sig_pl["ata_log"] else "brak zarejestrowanych błędów"}",
                 f"- Degradacja S.M.A.R.T.: {", ".join(_sig_pl["smart_deg"]) if _sig_pl["smart_deg"] else "brak oznak degradacji"}",
                 f"- Komunikacja i połączenie: {", ".join(_sig_pl["connection"]) if _sig_pl["connection"] else "brak sygnałów problemów z łączem"}",
             ])
 
-            status_icon = "🟢" if _sig_pl["code"] == "HEALTHY" else ("🟡" if _sig_pl["code"] == "WARNING" else "🔴")
-        surface_cell = ", ".join(_sig_pl["surface"]) if _sig_pl["surface"] else "Brak błędów / brak spowolnień"
-        ata_cell = ", ".join(_sig_pl["ata_log"]) if _sig_pl["ata_log"] else "Brak zarejestrowanych błędów"
-        smart_deg_cell = ", ".join(_sig_pl["smart_deg"]) if _sig_pl["smart_deg"] else "Brak oznak degradacji"
-        conn_cell = ", ".join(_sig_pl["connection"]) if _sig_pl["connection"] else "Brak problemów z łączem"
-        block_bytes = r.get("block_size_bytes") or r.get("block_size") or 0
-        mode_str = r.get("scan_mode") or r.get("mode") or "Sekwencyjny"
-        dev_label = r.get("model") or r.get("device") or "Nieznany dysk"
-        smart_summary = f"Status: {_st_pl}" + (f" ({_sc_txt_pl})" if _sc_txt_pl and _sc_txt_pl != "-" else " — brak pełnych danych")
+            status_icon = "🟢" if _sig_pl["code"] == "HEALTHY" else ("🟡" if _sig_pl["code"] == "WARNING" else ("⚪" if _sig_pl["code"] == "UNKNOWN" else "🔴"))
+            surface_cell = ", ".join(_sig_pl["surface"]) if _sig_pl["surface"] else ("Brak danych skanu powierzchni" if _sig_pl["code"] == "UNKNOWN" else "Brak błędów / brak spowolnień")
+            ata_cell = ", ".join(_sig_pl["ata_log"]) if _sig_pl["ata_log"] else "Brak zarejestrowanych błędów"
+            smart_deg_cell = ", ".join(_sig_pl["smart_deg"]) if _sig_pl["smart_deg"] else "Brak oznak degradacji"
+            conn_cell = ", ".join(_sig_pl["connection"]) if _sig_pl["connection"] else "Brak problemów z łączem"
+            block_bytes = r.get("block_size_bytes") or r.get("block_size") or 0
+            mode_str = r.get("scan_mode") or r.get("mode") or "Sekwencyjny"
+            dev_label = r.get("model") or r.get("device") or "Nieznany dysk"
+            smart_summary = f"Status: {_st_pl}" + (f" ({_sc_txt_pl})" if _sc_txt_pl and _sc_txt_pl != "-" else " — brak pełnych danych")
 
-        return (
-            f"# {status_icon} Dysk {status_raw or verdict_pl} — Wynik: {verdict_pl}\n\n"
-            f"## 📋 Podsumowanie w skrócie\n\n"
-            f"Dysk **{dev_label}** ({kind_str}, {conn_str.lower()}). {sec.get('overview', '')}\n"
-            f"{unc_bullet}\n{slow_bullet}\n{_act_pl}\n\n"
-            f"---\n\n"
-            f"## 🔍 Kluczowe wyniki\n\n"
-            f"| Kategoria | Status |\n"
-            f"|---|---|\n"
-            f"| Powierzchnia dysku (skan próbek) | {surface_cell} |\n"
-            f"| Dziennik ATA | {ata_cell} |\n"
-            f"| Degradacja S.M.A.R.T. | {smart_deg_cell} |\n"
-            f"| Komunikacja i połączenie | {conn_cell} |\n\n"
-            f"---\n\n"
-            f"## 📊 [2. DANE Z CZASU SKANOWANIA] i [3. ILOŚĆ SEKTORÓW I BLOKÓW]\n\n"
-            f"| Parametr | Wartość |\n"
-            f"|---|---|\n"
-            f"| **Data badania** | {gen_date or '-'} |\n"
-            f"| **Model dysku** | {dev_label} |\n"
-            f"| **Typ nośnika** | {kind_str} |\n"
-            f"| **Sposób podłączenia** | {conn_str} |\n"
-            f"| **Tryb skanowania** | {mode_str} |\n"
-            f"| **Czas skanowania** | {dur_str} |\n"
-            f"| **Prędkość (min / śr / max)** | {spd['min']} / {spd['avg']} / {spd['max']} MB/s |\n"
-            f"| **Czas dostępu (min / śr / max)** | {lat['min']} / {lat['avg']} / {lat['max']} ms |\n"
-            f"| **Rozmiar bloku testowego** | {block_bytes} B |\n"
-            f"| **Liczba badanych bloków** | {tot_n} (~{s512:,} sektorów 512 B / ~{s4096:,} sektorów 4096 B) |\n"
-            f"| **Przebadana objętość** | {scanned_mib:.1f} MiB |\n"
-            f"| **Wyniki próbek** | OK={ok_n}, SLOW={slow_n}, UNC={unc_n}, łącznie={tot_n} |\n"
-            f"| **Temperatura** | {temp_str} |\n"
-            f"| **S.M.A.R.T.** | {smart_summary} |\n\n"
-            f"> ⚠️ **Uwaga:** {slow_note_3} Wynik dotyczy wyłącznie zbadanego zakresu i próbek (**nie zastępuje pełnego skanu powierzchni** każdego sektora). Na wyniki odczytu i opóźnień mogą wpływać przewody, porty, adaptery USB oraz stabilność zasilania.\n\n"
-            f"---\n\n"
-            f"## 🩺 Ocena S.M.A.R.T. i [5. PRZEWIDYWANY CZAS BEZAWARYJNEJ PRACY]\n\n"
-            f"| Atrybut | Wynik |\n"
-            f"|---|---|\n"
-            f"| Ogólny status | {_st_pl} ({_sc_txt_pl}) |\n"
-            f"| Temperatura | {temp_str} |\n"
-            f"| Zużycie i czas pracy | {_est_pl} |\n"
-            f"| Szacunek bezawaryjnej pracy | {sec.get('uptime_estimate', {}).get('label', '-')} — {sec.get('uptime_estimate', {}).get('detail', '-')} |\n\n"
-            f"---\n\n"
-            f"## 💡 [4. ZALECENIA CO DO DYSKU]\n\n"
-            f"{recs_numbered}\n\n"
-            f"---\n\n"
-            f"## 🏁 [1. OPIS KOŃCOWY] — Rekomendacja końcowa\n\n"
-            f"> **{rekomendacja_txt}**\n>\n"
-            f"> Raport przedstawia wyniki diagnostyki wykonanej w dniu **{gen_date or '-'}**. Ocena dotyczy wyłącznie danych zebranych podczas badania i **nie stanowi gwarancji** dalszej bezawaryjnej pracy urządzenia. Nagła awaria sprzętowa może wystąpić niezależnie od wyników testów.\n\n"
-            f"## 🔧 [DANE TECHNICZNE DLA ZAAWANSOWANYCH]\n\n"
-            f"- Urządzenie: {r.get('device') or r.get('selected_device') or '-'} | Model: {dev_label}\n"
-            f"- Interfejs / połączenie: {conn_str} | Tryb: {mode_str} | Blok: {block_bytes} B\n"
-            f"- Próbki: OK={ok_n}, SLOW={slow_n}, UNC={unc_n}, łącznie={tot_n}\n"
-            f"- S.M.A.R.T.: status={_st_pl}, wynik={_sc_txt_pl}, temp={temp_str}"
-        )
+            return (
+                f"# {status_icon} Dysk {verdict_pl} — Wynik: {verdict_pl}\n\n"
+                f"## 📋 Podsumowanie w skrócie\n\n"
+                f"Dysk **{dev_label}** ({kind_str}, {conn_str.lower()}). {sec.get('overview', '')}\n"
+                f"{unc_bullet}\n{slow_bullet}\n{_act_pl}\n\n"
+                f"---\n\n"
+                f"## 🔍 Kluczowe wyniki\n\n"
+                f"| Kategoria | Status |\n"
+                f"|---|---|\n"
+                f"| Powierzchnia dysku (skan próbek) | {surface_cell} |\n"
+                f"| Dziennik ATA | {ata_cell} |\n"
+                f"| Degradacja S.M.A.R.T. | {smart_deg_cell} |\n"
+                f"| Komunikacja i połączenie | {conn_cell} |\n\n"
+                f"---\n\n"
+                f"## 📊 [2. DANE Z CZASU SKANOWANIA] i [3. ILOŚĆ SEKTORÓW I BLOKÓW]\n\n"
+                f"| Parametr | Wartość |\n"
+                f"|---|---|\n"
+                f"| **Data badania** | {gen_date or '-'} |\n"
+                f"| **Model dysku** | {dev_label} |\n"
+                f"| **Typ nośnika** | {kind_str} |\n"
+                f"| **Sposób podłączenia** | {conn_str} |\n"
+                f"| **Tryb skanowania** | {mode_str} |\n"
+                f"| **Czas skanowania** | {dur_str} |\n"
+                f"| **Prędkość (min / śr / max)** | {spd['min']} / {spd['avg']} / {spd['max']} MB/s |\n"
+                f"| **Czas dostępu (min / śr / max)** | {lat['min']} / {lat['avg']} / {lat['max']} ms |\n"
+                f"| **Rozmiar bloku testowego** | {block_bytes} B |\n"
+                f"| **Liczba badanych bloków** | {tot_n} (~{s512:,} sektorów 512 B / ~{s4096:,} sektorów 4096 B) |\n"
+                f"| **Przebadana objętość** | {scanned_mib:.1f} MiB |\n"
+                f"| **Wyniki próbek** | OK={ok_n}, SLOW={slow_n}, UNC={unc_n}, łącznie={tot_n} |\n"
+                f"| **Temperatura** | {temp_str} |\n"
+                f"| **S.M.A.R.T.** | {smart_summary} |\n\n"
+                f"> ⚠️ **Uwaga:** {slow_note_3} Wynik dotyczy wyłącznie zbadanego zakresu i próbek (**nie zastępuje pełnego skanu powierzchni** każdego sektora). Na wyniki odczytu i opóźnień mogą wpływać przewody, porty, adaptery USB oraz stabilność zasilania.\n\n"
+                f"---\n\n"
+                f"## 🩺 Ocena S.M.A.R.T. i [5. PRZEWIDYWANY CZAS BEZAWARYJNEJ PRACY]\n\n"
+                f"| Atrybut | Wynik |\n"
+                f"|---|---|\n"
+                f"| Ogólny status | {_st_pl} ({_sc_txt_pl}) |\n"
+                f"| Temperatura | {temp_str} |\n"
+                f"| Zużycie i czas pracy | {_est_pl} |\n"
+                f"| Szacunek bezawaryjnej pracy | {sec.get('uptime_estimate', {}).get('label', '-')} — {sec.get('uptime_estimate', {}).get('detail', '-')} |\n\n"
+                f"---\n\n"
+                f"## 💡 [4. ZALECENIA CO DO DYSKU]\n\n"
+                f"{recs_numbered}\n\n"
+                f"---\n\n"
+                f"## 🏁 [1. OPIS KOŃCOWY] — Rekomendacja końcowa\n\n"
+                f"> **{rekomendacja_txt}**\n>\n"
+                f"> Raport przedstawia wyniki diagnostyki wykonanej w dniu **{gen_date or '-'}**. Ocena dotyczy wyłącznie danych zebranych podczas badania i **nie stanowi gwarancji** dalszej bezawaryjnej pracy urządzenia. Nagła awaria sprzętowa może wystąpić niezależnie od wyników testów.\n\n"
+                f"## 🔧 [DANE TECHNICZNE DLA ZAAWANSOWANYCH]\n\n"
+                f"- Urządzenie: {r.get('device') or r.get('selected_device') or '-'} | Model: {dev_label}\n"
+                f"- Interfejs / połączenie: {conn_str} | Tryb: {mode_str} | Blok: {block_bytes} B\n"
+                f"- Próbki: OK={ok_n}, SLOW={slow_n}, UNC={unc_n}, łącznie={tot_n}\n"
+                f"- S.M.A.R.T.: status={_st_pl}, wynik={_sc_txt_pl}, temp={temp_str}"
+            ) + _format_kat_section(True)
 
         _st_en = str(smart.get("health_status") or smart.get("status") or "OK").upper()
         _sc_en = smart.get("health_score") if smart.get("health_score") is not None else smart.get("score")
@@ -1356,11 +1633,13 @@ class ScanSummaryDialog(QDialog):
         _slow_en = int(cnt.get("SLOW", 0) or 0)
         _sig_en = ScanSummaryDialog._classify_report_signals(r, smart, unc_n=_unc_en, slow_n=_slow_en, is_pl=False)
         _verdict_en = str(_sig_en.get("verdict") or _sig_en.get("code") or "UNKNOWN")
+        if _sig_en["code"] == "UNKNOWN":
+            _verdict_en = "NOT ASSESSED — NO SCAN DATA"
         _has_m_en = any(smart.get(k) is not None for k in ("health_score", "score", "power_on_hours", "percentage_used", "wear_percent", "temp_c", "temperature"))
         _is_u_en = "USB" in profile_txt.upper() or "USB" in proto_up
         _est_en, _act_en = _build_action_and_estimate(False, _sig_en["code"], is_ssd, _is_u_en, _unc_en, _slow_en, _has_m_en, _sig_en)
         _cat_en = "\n".join([
-            f"- Surface scan: {", ".join(_sig_en["surface"]) if _sig_en["surface"] else "no errors or slowdowns"}",
+            f"- Surface scan: {", ".join(_sig_en["surface"]) if _sig_en["surface"] else ("no surface scan data" if _sig_en["code"] == "UNKNOWN" else "no errors or slowdowns")}",
             f"- ATA error log: {", ".join(_sig_en["ata_log"]) if _sig_en["ata_log"] else "no logged errors"}",
             f"- S.M.A.R.T. degradation: {", ".join(_sig_en["smart_deg"]) if _sig_en["smart_deg"] else "no degradation signs"}",
             f"- Communication & link: {", ".join(_sig_en["connection"]) if _sig_en["connection"] else "no link issues"}",
@@ -1376,29 +1655,27 @@ class ScanSummaryDialog(QDialog):
             f"============================================================\n"
             f"TECHNICAL DETAILS\n"
             f"============================================================\n"
-            f"Program: {r['app']} v{r['version']} | Date: {r['generated_at']}\n"
-            f"Device: {r['device']} | Model: {r['model']} | S/N: {r['serial']}\n"
-            f"Mode: {r['scan_mode']} | Block: {r['block_size_bytes']} B | Duration: {dur_str}\n\n"
+            f"Program: {r.get('app', 'Kitty-DiskLab2')} v{r.get('version', '-')} | Date: {r.get('generated_at', '-')}\n"
+            f"Device: {r.get('device', '-')} | Model: {r.get('model', '-')} | S/N: {r.get('serial', '-')}\n"
+            f"Mode: {r.get('scan_mode', '-')} | Block: {r.get('block_size_bytes', 0)} B | Duration: {dur_str}\n\n"
             f"[1. OVERVIEW]\n{sec.get('overview', '')}\n\n"
             f"[2. PERFORMANCE]\n"
             f"Speed min/avg/max: {spd['min']} / {spd['avg']} / {spd['max']} MB/s\n"
             f"Latency min/avg/max: {lat['min']} / {lat['avg']} / {lat['max']} ms\n\n"
             f"[3. SAMPLES]\n"
-            f"Total={r['samples_total']} (OK={cnt['OK']}, SLOW={cnt['SLOW']}, UNC={cnt['UNC']}), "
+            f"Total={r.get('samples_total', tot_n)} (OK={cnt.get('OK', 0)}, SLOW={cnt.get('SLOW', 0)}, UNC={cnt.get('UNC', 0)}), "
             f"Scanned={scanned_mib:.1f} MiB\n\n"
             f"[4. RECOMMENDATIONS]\n" + "\n".join(f"- {x}" for x in (r.get("recommendations") or [])) + "\n\n"
             f"[5. RELIABILITY ESTIMATE]\n"
             f"{sec.get('uptime_estimate', {}).get('label', '')} — {sec.get('uptime_estimate', {}).get('detail', '')}\n\n"
-        )
+        ) + _format_kat_section(False)
 
     def _default_base_name(self) -> str:
-        r = getattr(self, "report", {}) or {}
-        snap = getattr(self, "snap", {}) or {}
-        raw_dev = str(r.get("device") or r.get("selected_device") or snap.get("selected_device") or "disk")
-        clean = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_dev).name).strip("_") or "disk"
-        ts = str(r.get("timestamp") or snap.get("timestamp") or "").strip()
-        clean_ts = re.sub(r"[^A-Za-z0-9_-]+", "", ts)
-        return f"kicia_disklab_{clean}_{clean_ts}" if clean_ts else f"kicia_disklab_{clean}_report"
+        r = getattr(self, "report_data", None) or {}
+        dev = str(r.get("device") or self.snap.get("selected_device") or "scan").strip("/")
+        safe_dev = re.sub(r"[^A-Za-z0-9_-]+", "_", dev) or "scan"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"kitty_disklab_{safe_dev}_{stamp}"
 
     def _save_json(self) -> None:
         default_path = str(Path.home() / f"{self._default_base_name()}.json")
@@ -1414,9 +1691,22 @@ class ScanSummaryDialog(QDialog):
         if not target.suffix:
             target = target.with_suffix(".json")
         try:
-            payload = self._build_report_dict() if hasattr(self, "_build_report_dict") else getattr(self, "report", {})
-            target.write_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
-        except OSError as exc:
+            report_data = getattr(self, "report_data", None)
+            if not isinstance(report_data, dict):
+                report_data = (
+                    self._build_report_dict()
+                    if hasattr(self, "_build_report_dict")
+                    else getattr(self, "report", {})
+                )
+            payload = _build_json_export_payload(
+                report_data,
+                getattr(self, "snap", None),
+            )
+            target.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False, default=str),
+                encoding="utf-8",
+            )
+        except (OSError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Błąd zapisu" if self.lang == "pl" else "Save Error", str(exc))
             return
         QMessageBox.information(self, "Zapisano" if self.lang == "pl" else "Saved", str(target))
@@ -1441,8 +1731,122 @@ class ScanSummaryDialog(QDialog):
             return
         QMessageBox.information(self, "Zapisano" if self.lang == "pl" else "Saved", str(target))
 
+def _extract_kat_section(snap: dict[str, Any], report_dict: dict[str, Any], is_pl: bool) -> dict[str, Any]:
+    raw_kat = None
+    if isinstance(report_dict, dict) and report_dict.get("kat"):
+        raw_kat = report_dict.get("kat")
+    elif isinstance(snap, dict) and snap.get("kat"):
+        raw_kat = snap.get("kat")
+
+    kat_map = _to_mapping(raw_kat)
+    samples = (snap.get("samples") or []) if isinstance(snap, dict) else []
+
+    lba_start = None
+    lba_end = None
+    surface_pct = None
+    exact_order = False
+    loc_label = "LBA nieustalone" if is_pl else "LBA undetermined"
+
+    l3_raw = kat_map.get("layer3_diagnostics") or kat_map.get("diagnostics") or kat_map.get("findings") or []
+    l3_items: list[dict[str, Any]] = []
+    if isinstance(l3_raw, (list, tuple)):
+        for entry in l3_raw:
+            em = _to_mapping(entry)
+            if not em:
+                continue
+            loc_m = _to_mapping(em.get("location"))
+            ls = _safe_float(loc_m.get("lba_start"))
+            le = _safe_float(loc_m.get("lba_end"))
+            sp = _safe_float(loc_m.get("surface_pct"))
+            eo = bool(loc_m.get("is_exact_surface_order", False))
+            if lba_start is None and ls is not None:
+                lba_start = int(ls)
+            if le is not None:
+                lba_end = int(le) if lba_end is None else max(lba_end, int(le))
+            if sp is not None:
+                surface_pct = sp if surface_pct is None else max(surface_pct, sp)
+            exact_order = exact_order or eo
+            if loc_m.get("label"):
+                loc_label = str(loc_m.get("label"))
+
+            rationale = str(em.get("rationale_pl" if is_pl else "rationale_en") or em.get("rationale_pl") or em.get("rationale_en") or em.get("summary") or "").strip()
+            next_step = str(em.get("next_step_pl" if is_pl else "next_step_en") or em.get("next_step_pl") or em.get("next_step_en") or "").strip()
+            l3_items.append({
+                "classification": str(em.get("classification") or "unknown"),
+                "category": str(em.get("category") or "undetermined"),
+                "severity": str(em.get("severity") or "info"),
+                "confidence": _safe_float(em.get("confidence")),
+                "location_label": str(loc_m.get("label") or loc_label),
+                "rationale": rationale,
+                "next_step": next_step,
+            })
+
+    explicit_lba = str(kat_map.get("lba_range") or kat_map.get("lba_label") or "").strip()
+    if explicit_lba:
+        loc_label = explicit_lba
+
+    if lba_start is None and samples:
+        offsets: list[int] = []
+        for s in samples:
+            for attr in ("lba", "offset_lba", "offset_bytes", "offset"):
+                v = _safe_float(getattr(s, attr, None) if not isinstance(s, dict) else s.get(attr))
+                if v is not None and v >= 0:
+                    offsets.append(int(v))
+                    break
+        if offsets:
+            lba_start = min(offsets)
+            lba_end = max(offsets)
+            loc_label = f"{lba_start} – {lba_end}" if is_pl else f"{lba_start} – {lba_end}"
+
+    primary = str(kat_map.get("primary_classification") or kat_map.get("classification") or ("brak danych KAT" if is_pl else "no KAT data"))
+    conf_val = _safe_float(kat_map.get("confidence"))
+    conf_str = f"{conf_val:.2f} ({conf_val * 100:.0f}%)" if conf_val is not None else ("brak" if is_pl else "n/a")
+
+    lims: list[str] = []
+    for lim in (kat_map.get("limitations") or []):
+        s = str(lim or "").strip()
+        if s and s not in lims:
+            lims.append(s)
+
+    mac = report_dict.get("macacz") if isinstance(report_dict, dict) and isinstance(report_dict.get("macacz"), dict) else {}
+    mac_conf = str(mac.get("confidence") or "").lower()
+    if mac_conf in ("low", "niska", "unknown") and not any("macacz" in x.lower() for x in lims):
+        lims.append(
+            "Niska lub niepewna pewność identyfikacji nośnika (macacz) — ostrożna interpretacja typu i magistrali."
+            if is_pl
+            else "Low or uncertain device classification confidence (macacz) — treat drive/bus inferences with caution."
+        )
+    if str(mac.get("connection") or "").lower() == "usb" and int(mac.get("rotational") or 0) == 1:
+        if not any("rotational" in x.lower() or "mostek" in x.lower() or "bridge" in x.lower() for x in lims):
+            lims.append(
+                "Kontroler mostka USB może zgłaszać rotational=1 mimo pamięci półprzewodnikowej."
+                if is_pl
+                else "USB bridge controller may report rotational=1 even on flash/SSD media."
+            )
+
+    if lba_start is not None or lba_end is not None:
+        lba_range_str = f"{lba_start if lba_start is not None else '?'} – {lba_end if lba_end is not None else '?'}"
+    else:
+        lba_range_str = loc_label
+
+    if surface_pct is not None:
+        lba_range_str = f"{lba_range_str} (~{surface_pct:.1f}%)"
+
+    return {
+        "available": bool(kat_map or l3_items or lims),
+        "primary_classification": primary,
+        "confidence_val": conf_val,
+        "confidence_str": conf_str,
+        "lba_range": lba_range_str,
+        "is_exact_surface_order": exact_order,
+        "layer3_diagnostics": l3_items,
+        "limitations": lims,
+    }
+
 def _build_action_and_estimate(is_pl, code, is_ssd, is_usb, unc_n, slow_n, has_metrics, sig):
-    if code == "HEALTHY" and unc_n == 0 and has_metrics:
+    if code == "UNKNOWN":
+        est = "Brak danych skanu powierzchni — nie można ocenić stanu odczytu ani wiarygodnie oszacować zużycia." if is_pl else "No surface scan data — drive condition cannot be assessed."
+    elif code == "HEALTHY" and unc_n == 0 and has_metrics:
         est = "Odczyt S.M.A.R.T. i powierzchni spójny — szacowanie zużycia/czasu pracy oparte na aktualnych danych." if is_pl else "S.M.A.R.T. and surface readings consistent — wear/runtime estimate based on current data."
     elif unc_n > 0:
         est = "Brak wiarygodnego oszacowania zużycia i czasu działania — wykryto błędy odczytu UNC." if is_pl else "Wear and runtime estimate unreliable — UNC read errors detected."
@@ -1450,19 +1854,28 @@ def _build_action_and_estimate(is_pl, code, is_ssd, is_usb, unc_n, slow_n, has_m
         est = "Brak wiarygodnego oszacowania zużycia i czasu działania — brak pełnych danych S.M.A.R.T." if is_pl else "Wear and runtime estimate unavailable — incomplete S.M.A.R.T. telemetry."
     else:
         est = "Oszacowanie zużycia i czasu działania ograniczone przez aktywne ostrzeżenia lub odchylenia." if is_pl else "Wear and runtime estimate limited by active warnings or deviations."
+
     dev = "SSD/NVMe" if is_ssd else "HDD"
     lnk_pl = "mostka lub portu USB" if is_usb else "bezpośredniego złącza"
     lnk_en = "USB bridge/port" if is_usb else "direct link"
-    if code == "CRITICAL" or unc_n > 0 or sig.get("ata_log"):
+
+    if code == "UNKNOWN":
+        adv = "Wykonaj skan powierzchni dysku, aby możliwa była ocena jego stanu." if is_pl else "Run a surface scan before assessing the drive condition."
+    elif code == "CRITICAL" or unc_n > 0 or sig.get("ata_log"):
         _usb_hint = bool(is_usb and (sig.get("connection") or slow_n > 0))
         tail = (" Zweryfikuj także kabel/port/mostek USB." if _usb_hint else "") if is_pl else (" Also check USB cable/port/bridge." if _usb_hint else "")
         adv = (f"Natychmiast zrób kopię danych z {dev} i zaplanuj wymianę." + tail) if is_pl else (f"Back up critical data from {dev} now and plan replacement." + tail)
     elif code == "WARNING" or sig.get("connection") or slow_n > 0 or sig.get("smart_deg"):
-        if sig.get("connection") or (is_usb and slow_n > 0):
-            adv = f"Sprawdź przewód, port i {lnk_pl} dla {dev} oraz powtórz test." if is_pl else f"Check cable, port, and {lnk_en} for {dev} and re-run check."
+        if is_pl:
+            adv = f"Zrób kopię danych i obserwuj parametry S.M.A.R.T. oraz czasy odczytu {dev}."
+            if sig.get("connection") or (is_usb and slow_n > 0):
+                adv += f" Sprawdź również przewód, port i {lnk_pl} oraz powtórz test."
         else:
-            adv = f"Zrób kopię danych i obserwuj parametry S.M.A.R.T. oraz czasy odczytu {dev}." if is_pl else f"Back up data and monitor S.M.A.R.T. attributes and read latency on {dev}."
+            adv = f"Back up data and monitor S.M.A.R.T. attributes and read latency on {dev}."
+            if sig.get("connection") or (is_usb and slow_n > 0):
+                adv += f" Also check the cable, port, and {lnk_en}, then re-run the test."
     else:
         adv = f"{dev} ({lnk_pl}) bez błędów — utrzymuj regularne kopie zapasowe i okresowe testy." if is_pl else f"{dev} ({lnk_en}) with no errors — keep regular backups and periodic checks."
+
     return est, adv
 
