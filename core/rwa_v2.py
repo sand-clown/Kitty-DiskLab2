@@ -788,6 +788,68 @@ def validate_rwa_v2(rwa: Any) -> list[str]:
                         f"Brak wymaganego pola spatial.device_geometry.{field}"
                     )
 
+            non_negative_fields = (
+                "capacity_bytes",
+                "total_lba_count",
+            )
+            positive_fields = (
+                "logical_sector_size",
+                "physical_sector_size",
+            )
+
+            for field in non_negative_fields:
+                value = geometry.get(field)
+                if value is None:
+                    continue
+                if (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)
+                    or value < 0
+                ):
+                    errors.append(
+                        f"spatial.device_geometry.{field} musi być "
+                        "nieujemną liczbą całkowitą lub None"
+                    )
+
+            for field in positive_fields:
+                value = geometry.get(field)
+                if value is None:
+                    continue
+                if (
+                    not isinstance(value, int)
+                    or isinstance(value, bool)
+                    or value <= 0
+                ):
+                    errors.append(
+                        f"spatial.device_geometry.{field} musi być "
+                        "dodatnią liczbą całkowitą lub None"
+                    )
+
+            capacity = geometry.get("capacity_bytes")
+            logical_sector = geometry.get("logical_sector_size")
+            total_lba = geometry.get("total_lba_count")
+
+            geometry_values_valid = (
+                isinstance(capacity, int)
+                and not isinstance(capacity, bool)
+                and capacity >= 0
+                and isinstance(logical_sector, int)
+                and not isinstance(logical_sector, bool)
+                and logical_sector > 0
+                and isinstance(total_lba, int)
+                and not isinstance(total_lba, bool)
+                and total_lba >= 0
+            )
+
+            if (
+                geometry_values_valid
+                and capacity != total_lba * logical_sector
+            ):
+                errors.append(
+                    "spatial.device_geometry.capacity_bytes jest "
+                    "niespójne z total_lba_count * logical_sector_size"
+                )
+
         if "scan_coverage" not in spatial:
             errors.append("Brak wymaganej sekcji spatial.scan_coverage")
         elif not isinstance(spatial["scan_coverage"], dict):
