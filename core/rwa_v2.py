@@ -201,6 +201,61 @@ def _normalize_smart(smart: Any) -> dict:
     }
 
 
+def _empty_data_quality() -> dict:
+    """Domyślne metadane pochodzenia i dostępności danych."""
+    dimensions = ("samples", "smart", "errors", "visual")
+    result = {
+        name: {
+            "origin": "unknown",
+            "availability": "unknown",
+            "source": None,
+            "method": None,
+        }
+        for name in dimensions
+    }
+    result["visual"]["availability"] = "not_collected"
+    return result
+
+
+def _normalize_data_quality(value: Any) -> dict:
+    """Scala metadane jakości z domyślnym kontraktem, bez zgadywania."""
+    result = _empty_data_quality()
+
+    if not isinstance(value, dict):
+        return result
+
+    legacy_unparsed = {}
+    known_dimensions = ("samples", "smart", "errors", "visual")
+
+    for name in known_dimensions:
+        if name not in value:
+            continue
+
+        dimension = value[name]
+        if isinstance(dimension, dict):
+            result[name].update(deepcopy(dimension))
+        else:
+            legacy_unparsed[name] = deepcopy(dimension)
+
+    for key, item in value.items():
+        if key not in known_dimensions and key != "legacy_unparsed":
+            result[key] = deepcopy(item)
+
+    previous_unparsed = value.get("legacy_unparsed")
+    if isinstance(previous_unparsed, dict):
+        legacy_unparsed = {
+            **deepcopy(previous_unparsed),
+            **legacy_unparsed,
+        }
+    elif previous_unparsed is not None:
+        legacy_unparsed["original_value"] = deepcopy(previous_unparsed)
+
+    if legacy_unparsed:
+        result["legacy_unparsed"] = legacy_unparsed
+
+    return result
+
+
 def _empty_v2() -> dict:
     return {
         "schema_version": RWA_V2_SCHEMA_VERSION,
@@ -216,6 +271,7 @@ def _empty_v2() -> dict:
                 "buckets_expected": 4096,
                 "buckets": None,
             },
+            "data_quality": _empty_data_quality(),
         },
         "spatial": {
             "device_geometry": {
@@ -301,6 +357,14 @@ def build_rwa_v2(
 
     legacy_measurements = _mapping(incoming.get("legacy_unparsed"))
 
+    data_quality_input = incoming.get("data_quality")
+    if isinstance(data_quality_input, dict):
+        result["measurements"]["data_quality"] = (
+            _normalize_data_quality(data_quality_input)
+        )
+    elif "data_quality" in incoming:
+        legacy_measurements["data_quality"] = deepcopy(data_quality_input)
+
     if "samples" in incoming and not isinstance(samples_input, list):
         legacy_measurements["samples"] = deepcopy(samples_input)
 
@@ -308,7 +372,8 @@ def build_rwa_v2(
         legacy_measurements["errors"] = deepcopy(errors_input)
 
     known_measurement_fields = {
-        "samples", "smart", "errors", "visual", "legacy_unparsed"
+        "samples", "smart", "errors", "visual",
+        "data_quality", "legacy_unparsed"
     }
 
     for key, value in incoming.items():
@@ -735,6 +800,69 @@ def validate_rwa_v2(rwa: Any) -> list[str]:
 
             if "parsed" in smart and not isinstance(smart["parsed"], dict):
                 errors.append("measurements.smart.parsed musi być słownikiem")
+
+        data_quality = measurements.get("data_quality")
+        if not isinstance(data_quality, dict):
+            errors.append(
+                "measurements.data_quality musi być słownikiem"
+            )
+        else:
+            allowed_origins = {
+                "measured",
+                "reported",
+                "derived",
+                "estimated",
+                "legacy_unverified",
+                "unknown",
+            }
+            allowed_availability = {
+                "available",
+                "not_available",
+                "not_collected",
+                "unknown",
+                "invalid_data",
+            }
+            dimensions = ("samples", "smart", "errors", "visual")
+
+            for dimension in dimensions:
+                item = data_quality.get(dimension)
+
+                if not isinstance(item, dict):
+                    errors.append(
+                        f"measurements.data_quality.{dimension} "
+                        "musi być słownikiem"
+                    )
+                    continue
+
+                origin = item.get("origin")
+                if (
+                    not isinstance(origin, str)
+                    or origin not in allowed_origins
+                ):
+                    errors.append(
+                        f"measurements.data_quality.{dimension}.origin "
+                        "ma nieznaną wartość"
+                    )
+
+                availability = item.get("availability")
+                if (
+                    not isinstance(availability, str)
+                    or availability not in allowed_availability
+                ):
+                    errors.append(
+                        f"measurements.data_quality.{dimension}.availability "
+                        "ma nieznaną wartość"
+                    )
+
+                for field in ("source", "method"):
+                    value = item.get(field)
+                    if value is not None and (
+                        not isinstance(value, str) or not value.strip()
+                    ):
+                        errors.append(
+                            f"measurements.data_quality.{dimension}.{field} "
+                            "musi być niepustym tekstem lub None"
+                        )
 
         visual = measurements.get("visual")
         if not isinstance(visual, dict):
