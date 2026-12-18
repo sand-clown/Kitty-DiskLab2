@@ -26,7 +26,7 @@ from ui.about_dialog import load_app_icon
 try:
     from core.rwa_adapter import snap_to_rwa, _to_json_value
 except Exception:
-    def snap_to_rwa(snap, run_kat=True):
+    def snap_to_rwa(snap, run_kat=True, **kwargs):
         return {}
 
 try:
@@ -34,36 +34,59 @@ try:
 except Exception:
     ReportGenerator = None  # type: ignore[assignment]
 
+try:
+    from core.rwa_v2 import validate_rwa_v2
+except Exception:
+    validate_rwa_v2 = None
+
+
+def _is_valid_canonical_rwa(value: Any) -> bool:
+    """Rozpoznaje kanoniczne RWA v1 i v2."""
+    if not isinstance(value, dict):
+        return False
+
+    required = ("device", "scan", "measurements", "metrics")
+    if not all(isinstance(value.get(key), dict) for key in required):
+        return False
+
+    version = value.get("schema_version")
+
+    if version == 1:
+        return True
+
+    if version == 2 and callable(validate_rwa_v2):
+        try:
+            return not validate_rwa_v2(value)
+        except Exception:
+            return False
+
+    return False
+
+
 def _build_json_export_payload(
     report_data: Any,
     snap: Any = None,
+    *,
+    bridge_profile_service: Any | None = None,
 ) -> dict[str, Any]:
     """Buduje eksport: kanoniczny RWA v1 na root, raport UI w presentation."""
     report = report_data if isinstance(report_data, dict) else {}
 
-    rwa = report.get("rwa")
-    is_valid_rwa = (
-        isinstance(rwa, dict)
-        and rwa.get("schema_version") == 1
-        and isinstance(rwa.get("device"), dict)
-        and isinstance(rwa.get("scan"), dict)
-        and isinstance(rwa.get("measurements"), dict)
-        and isinstance(rwa.get("metrics"), dict)
-    )
+    # RWA może być zapisane bezpośrednio na root albo w report["rwa"].
+    canonical_root = _is_valid_canonical_rwa(report)
+    rwa = report if canonical_root else report.get("rwa")
+    is_valid_rwa = _is_valid_canonical_rwa(rwa)
 
     if not is_valid_rwa and isinstance(snap, dict) and snap:
         try:
-            candidate = snap_to_rwa(snap, run_kat=True)
+            candidate = snap_to_rwa(
+                snap,
+                run_kat=True,
+                bridge_profile_service=bridge_profile_service,
+            )
         except Exception:
             candidate = {}
-        if (
-            isinstance(candidate, dict)
-            and candidate.get("schema_version") == 1
-            and isinstance(candidate.get("device"), dict)
-            and isinstance(candidate.get("scan"), dict)
-            and isinstance(candidate.get("measurements"), dict)
-            and isinstance(candidate.get("metrics"), dict)
-        ):
+        if _is_valid_canonical_rwa(candidate):
             rwa = candidate
             is_valid_rwa = True
 
@@ -73,9 +96,16 @@ def _build_json_export_payload(
         return converted if isinstance(converted, dict) else {}
 
     root = _to_json_value(rwa)
-    presentation_source = {
-        key: value for key, value in report.items() if key != "rwa"
-    }
+    if canonical_root:
+        presentation_source = (
+            report.get("presentation")
+            if isinstance(report.get("presentation"), dict)
+            else {}
+        )
+    else:
+        presentation_source = {
+            key: value for key, value in report.items() if key != "rwa"
+        }
     presentation = _to_json_value(presentation_source)
 
     if not isinstance(root, dict):
@@ -617,7 +647,11 @@ def _to_jsonable(obj: Any) -> Any:
     return str(obj)
 
 
-def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[str, Any]:
+def _enrich_report_from_snap(
+    r: dict[str, Any],
+    snap: dict[str, Any],
+    bridge_profile_service: Any | None = None,
+) -> dict[str, Any]:
     if not isinstance(r, dict) or not isinstance(snap, dict):
         return r
 
@@ -625,7 +659,15 @@ def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[st
     spd = dict(sec.get("speed_mbs") or {})
     lat = dict(sec.get("latency_ms") or {})
     cnt = dict(sec.get("counts") or {})
-    _rwa_obj = r.get("rwa") if isinstance(r.get("rwa"), dict) else snap_to_rwa(snap, run_kat=True)
+    _rwa_obj = (
+        r.get("rwa")
+        if isinstance(r.get("rwa"), dict)
+        else snap_to_rwa(
+            snap,
+            run_kat=True,
+            bridge_profile_service=bridge_profile_service,
+        )
+    )
     if isinstance(_rwa_obj, dict):
         r.setdefault("rwa", _rwa_obj)
         if "kat" not in r and isinstance(_rwa_obj.get("analyses"), dict):
@@ -712,14 +754,34 @@ def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[st
         r["device"] = str(snap.get("device") or snap.get("selected_device") or "")
     if not r.get("generated_at"):
         r["generated_at"] = str(snap.get("generated_at") or snap.get("timestamp") or datetime.now().isoformat())
+    is_rwa_v2 = (
+        isinstance(_rwa_obj, dict)
+        and _rwa_obj.get("schema_version") == 2
+    )
     if r.get("scanned_bytes") is None:
-        sb = _safe_float(snap.get("scanned_bytes"))
-        if sb is None:
-            samples = snap.get("samples") or []
-            bs = _safe_float(snap.get("block_size")) or 0.0
-            sb = len(samples) * bs if bs > 0 else 0.0
-        r["scanned_bytes"] = int(sb)
-    if not isinstance(r.get("sectors_estimate"), dict):
+        if is_rwa_v2:
+            # Nie rekonstruujemy liczby bajtów z liczby próbek.
+            sb = _safe_float(_coverage.get("scanned_bytes"))
+            if sb is not None and sb >= 0:
+                r["scanned_bytes"] = int(sb)
+        else:
+            sb = _safe_float(snap.get("scanned_bytes"))
+            if sb is None:
+                samples = snap.get("samples") or []
+                bs = _safe_float(snap.get("block_size")) or 0.0
+                sb = len(samples) * bs if bs > 0 else 0.0
+            r["scanned_bytes"] = int(sb)
+
+    if is_rwa_v2:
+        if r.get("scanned_bytes") is not None:
+            sb_int = int(r["scanned_bytes"])
+            r["sectors_estimate"] = {
+                "sector_512": sb_int // 512,
+                "sector_4096": sb_int // 4096,
+            }
+        else:
+            r["sectors_estimate"] = None
+    elif not isinstance(r.get("sectors_estimate"), dict):
         sb_int = int(r.get("scanned_bytes") or 0)
         r["sectors_estimate"] = {
             "sector_512": sb_int // 512,
@@ -745,11 +807,20 @@ def _enrich_report_from_snap(r: dict[str, Any], snap: dict[str, Any]) -> dict[st
 
 
 class ScanSummaryDialog(QDialog):
-    def __init__(self, snap: dict[str, Any], lang: str = "pl", parent=None) -> None:
+    def __init__(
+        self,
+        snap: dict[str, Any],
+        lang: str = "pl",
+        parent=None,
+        bridge_profile_service: Any | None = None,
+        rwa: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.lang = (lang or "pl").lower()
         is_pl = self.lang == "pl"
         self.snap = snap or {}
+        self.bridge_profile_service = bridge_profile_service
+        self.rwa = rwa if isinstance(rwa, dict) else None
 
         self.setWindowTitle(
             "Podsumowanie skanu i raport — Kitty-DiskLab2"
@@ -857,9 +928,49 @@ class ScanSummaryDialog(QDialog):
 
         samples_total = len(samples)
         block_size = max(0, int(snap.get("block_size") or 0))
-        scanned_bytes = samples_total * block_size
-        sectors_512 = scanned_bytes // 512
-        sectors_4096 = scanned_bytes // 4096
+
+        provided_rwa = getattr(self, "rwa", None)
+        is_v2_source = (
+            isinstance(provided_rwa, dict)
+            and provided_rwa.get("schema_version") == 2
+        )
+
+        if is_v2_source:
+            scan_facts = (
+                provided_rwa.get("scan")
+                if isinstance(provided_rwa.get("scan"), dict)
+                else {}
+            )
+            metrics_data = (
+                provided_rwa.get("metrics")
+                if isinstance(provided_rwa.get("metrics"), dict)
+                else {}
+            )
+            coverage_data = (
+                metrics_data.get("coverage")
+                if isinstance(metrics_data.get("coverage"), dict)
+                else {}
+            )
+            scanned_value = scan_facts.get("scanned_bytes")
+            if scanned_value is None:
+                scanned_value = coverage_data.get("scanned_bytes")
+
+            if (
+                isinstance(scanned_value, (int, float))
+                and not isinstance(scanned_value, bool)
+                and scanned_value >= 0
+            ):
+                scanned_bytes = int(scanned_value)
+                sectors_512 = scanned_bytes // 512
+                sectors_4096 = scanned_bytes // 4096
+            else:
+                scanned_bytes = None
+                sectors_512 = None
+                sectors_4096 = None
+        else:
+            scanned_bytes = samples_total * block_size
+            sectors_512 = scanned_bytes // 512
+            sectors_4096 = scanned_bytes // 4096
 
         random_count = int(snap.get("random_sample_count") or 0)
         is_random = random_count > 0
@@ -1035,10 +1146,14 @@ class ScanSummaryDialog(QDialog):
             "duration_seconds": duration_s,
             "samples_total": samples_total,
             "scanned_bytes": scanned_bytes,
-            "sectors_estimate": {
-                "sector_512": sectors_512,
-                "sector_4096": sectors_4096,
-            },
+            "sectors_estimate": (
+                {
+                    "sector_512": sectors_512,
+                    "sector_4096": sectors_4096,
+                }
+                if scanned_bytes is not None
+                else None
+            ),
             "counts": {"OK": ok_count, "SLOW": slow_count, "UNC": unc_count},
             "throughput_mbs": {
                 "min": round(min(speeds), 2) if speeds else 0.0,
@@ -1063,7 +1178,14 @@ class ScanSummaryDialog(QDialog):
             "verdict": overview_pl if is_pl else overview_en,
             "endurance_estimate": f"{est_label} — {est_detail}",
         }
-        return _enrich_report_from_snap(_raw_report, snap)
+        if isinstance(provided_rwa, dict):
+            _raw_report["rwa"] = _to_jsonable(provided_rwa)
+
+        return _enrich_report_from_snap(
+            _raw_report,
+            snap,
+            getattr(self, "bridge_profile_service", None),
+        )
     @staticmethod
     def _classify_report_signals(*args, **kwargs):
         d = kwargs.get("data") or kwargs.get("report") or kwargs.get("snapshot") or (args[0] if args else {})
@@ -1295,13 +1417,7 @@ class ScanSummaryDialog(QDialog):
         mode_key = self._get_report_mode()
 
         # Nowy format: kanoniczne RWA na root, prezentacja osobno.
-        if (
-            r.get("schema_version") == 1
-            and isinstance(r.get("device"), dict)
-            and isinstance(r.get("scan"), dict)
-            and isinstance(r.get("metrics"), dict)
-            and isinstance(r.get("measurements"), dict)
-        ):
+        if _is_valid_canonical_rwa(r):
             root_rwa = r
             presentation = r.get("presentation")
             if isinstance(presentation, dict):
@@ -1316,7 +1432,15 @@ class ScanSummaryDialog(QDialog):
             if snap_src is None and isinstance(r.get("snap"), dict):
                 snap_src = r["snap"]
             if isinstance(snap_src, dict):
-                rwa_obj = snap_to_rwa(snap_src, run_kat=True)
+                rwa_obj = snap_to_rwa(
+                    snap_src,
+                    run_kat=True,
+                    bridge_profile_service=getattr(
+                        self, "bridge_profile_service", None
+                    ),
+                )
+
+        bridge_section_text = ""
 
         if ReportGenerator is not None and isinstance(rwa_obj, dict) and rwa_obj:
             payload = dict(rwa_obj)
@@ -1327,6 +1451,16 @@ class ScanSummaryDialog(QDialog):
             generated = ReportGenerator().generate(payload, language=lang_key, mode=mode_key)
             if isinstance(generated, dict) and isinstance(generated.get("markdown"), str) and generated["markdown"].strip():
                 md = generated["markdown"]
+
+                bridge_heading = (
+                    "## Kontroler USB–SATA"
+                    if lang_key == "pl"
+                    else "## USB–SATA Controller"
+                )
+                bridge_start = md.find(bridge_heading)
+                if bridge_start >= 0:
+                    bridge_section_text = md[bridge_start:].strip()
+
                 extra_sections: list[str] = []
                 recs = r.get("recommendations") or []
                 if recs and ("Rekomendacje" not in md and "Recommendations" not in md):
@@ -1348,6 +1482,12 @@ class ScanSummaryDialog(QDialog):
                 if extra_sections:
                     md = md.rstrip() + "\n\n" + "\n\n".join(extra_sections) + "\n"
                 rg_md = md
+
+                # RWA v2: GR jest autorytatywnym generatorem raportu.
+                # Nie przechodzimy do starej prezentacji, która może
+                # wyliczać scanned_bytes z liczby próbek i block_size.
+                if payload.get("schema_version") == 2:
+                    return rg_md
 
 
         is_pl = str(raw_lang).lower().startswith("pl")
@@ -1624,7 +1764,9 @@ class ScanSummaryDialog(QDialog):
                 f"- Interfejs / połączenie: {conn_str} | Tryb: {mode_str} | Blok: {block_bytes} B\n"
                 f"- Próbki: OK={ok_n}, SLOW={slow_n}, UNC={unc_n}, łącznie={tot_n}\n"
                 f"- S.M.A.R.T.: status={_st_pl}, wynik={_sc_txt_pl}, temp={temp_str}"
-            ) + _format_kat_section(True)
+            ) + _format_kat_section(True) + (
+                "\n\n" + bridge_section_text if bridge_section_text else ""
+            )
 
         _st_en = str(smart.get("health_status") or smart.get("status") or "OK").upper()
         _sc_en = smart.get("health_score") if smart.get("health_score") is not None else smart.get("score")
@@ -1668,7 +1810,9 @@ class ScanSummaryDialog(QDialog):
             f"[4. RECOMMENDATIONS]\n" + "\n".join(f"- {x}" for x in (r.get("recommendations") or [])) + "\n\n"
             f"[5. RELIABILITY ESTIMATE]\n"
             f"{sec.get('uptime_estimate', {}).get('label', '')} — {sec.get('uptime_estimate', {}).get('detail', '')}\n\n"
-        ) + _format_kat_section(False)
+        ) + _format_kat_section(False) + (
+            "\n\n" + bridge_section_text if bridge_section_text else ""
+        )
 
     def _default_base_name(self) -> str:
         r = getattr(self, "report_data", None) or {}
@@ -1701,6 +1845,9 @@ class ScanSummaryDialog(QDialog):
             payload = _build_json_export_payload(
                 report_data,
                 getattr(self, "snap", None),
+                bridge_profile_service=getattr(
+                    self, "bridge_profile_service", None
+                ),
             )
             target.write_text(
                 json.dumps(payload, indent=2, ensure_ascii=False, default=str),

@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any
@@ -392,6 +393,14 @@ class DataStore:
                 if self.selected_device
                 else None
             )
+            raw_smart = (
+                self._raw_smart_by_device.get(self.selected_device)
+                if self.selected_device
+                else None
+            )
+            if not isinstance(raw_smart, dict):
+                raw_smart = {}
+
             return {
                 "lang": self.tr.lang,
                 "revision": self.revision,
@@ -404,6 +413,9 @@ class DataStore:
                 "eta_text": self.eta_text,
                 "disks": list(self.disks),
                 "smart": selected_smart,
+                "smart_raw": deepcopy(raw_smart.get("data")),
+                "smart_raw_returncode": raw_smart.get("returncode"),
+                "smart_raw_stderr": str(raw_smart.get("stderr") or ""),
                 "samples": list(self.samples),
                 "block_size": self.active_block_size,
                 "visual_start_offset": self.visual_start_offset,

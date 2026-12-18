@@ -31,6 +31,7 @@ mkdir -p \
 # nie są kopiowane do pakietu.
 rsync -a \
     --exclude='.git/' \
+    --exclude='/assert' \
     --exclude='.venv/' \
     --exclude='__pycache__/' \
     --exclude='*.pyc' \
@@ -43,6 +44,7 @@ rsync -a \
     --exclude='archive/' \
     --exclude='tests/' \
     --exclude='install_rwa_kat_gr.py' \
+    --exclude='tools/import_bridge_diagnostic_session.py' \
     --exclude='dist/' \
     --exclude='kitty-disklab2.desktop' \
     --exclude='pkg-build/' \
@@ -99,6 +101,30 @@ if dpkg-deb --contents "$OUTPUT" |
 fi
 
 echo
+
+# Nowy loader musi być obecny, a importer jednorazowej sesji nie może
+# trafiać do produkcyjnego pakietu.
+if ! dpkg-deb --contents "$OUTPUT" |
+    grep -F '/core/bridge_profile_paths.py' ; then
+    echo "BŁĄD: brak core/bridge_profile_paths.py w pakiecie."
+    rm -f "$OUTPUT"
+    exit 1
+fi
+
+if ! dpkg-deb --contents "$OUTPUT" |
+    grep -F '/ui/bridge_i18n.py' ; then
+    echo "BŁĄD: brak ui/bridge_i18n.py w pakiecie."
+    rm -f "$OUTPUT"
+    exit 1
+fi
+
+if dpkg-deb --contents "$OUTPUT" |
+    grep -F '/tools/import_bridge_diagnostic_session.py' ; then
+    echo "BŁĄD: importer sesji diagnostycznej nie powinien być w pakiecie."
+    rm -f "$OUTPUT"
+    exit 1
+fi
+
 echo "========== ZBUDOWANO PAKIET =========="
 dpkg-deb --info "$OUTPUT"
 echo

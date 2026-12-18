@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from typing import Any
 import os
+import pwd
 import sys
 from pathlib import Path
 
@@ -18,8 +19,78 @@ from io_scanner import DirectIoScanner, ScanConfig
 from smart_reader import refresh_device_smart_into_store
 from ui.main_window import MainWindow
 from ui.summary_dialog import ScanSummaryDialog
-from core.rwa_adapter import snap_to_rwa
+from core.rwa_adapter import snap_to_rwa_v2
+from core.bridge_profile_paths import bridge_profile_bundle_candidates
 from update_checker import start_background_update_check
+
+
+def _load_bridge_profile_service():
+    """Ładuje lokalne profile mostków USB-SATA z bezpiecznym fallbackiem."""
+    override = os.environ.get("KDL_USB_SATA_PROFILE_BUNDLE")
+
+    if override:
+        profile_home = Path.home()
+    else:
+        # pkexec uruchamia proces jako root. PKEXEC_UID wskazuje
+        # użytkownika, który wywołał launcher.
+        pkexec_uid = os.environ.get("PKEXEC_UID")
+        try:
+            profile_home = (
+                Path(pwd.getpwuid(int(pkexec_uid)).pw_dir)
+                if pkexec_uid
+                else Path.home()
+            )
+        except (ValueError, KeyError, OSError):
+            profile_home = Path.home()
+
+    candidates = bridge_profile_bundle_candidates(
+        profile_home,
+        override=override,
+    )
+
+    try:
+        from core.bridge_profile_service import BridgeProfileService
+    except Exception as exc:
+        print(
+            f"[Kitty-DiskLab2] Nie można załadować modułu profili USB-SATA: {exc}",
+            file=sys.stderr,
+        )
+        return None
+
+    for index, bundle_path in enumerate(candidates):
+        if not bundle_path.is_file():
+            if override:
+                print(
+                    f"[Kitty-DiskLab2] Nie znaleziono wskazanego pakietu profili: {bundle_path}",
+                    file=sys.stderr,
+                )
+            continue
+
+        try:
+            service = BridgeProfileService.load(bundle_path)
+            print(
+                f"[Kitty-DiskLab2] Załadowano profile mostków USB-SATA: {bundle_path}",
+                file=sys.stderr,
+            )
+            return service
+        except Exception as exc:
+            print(
+                f"[Kitty-DiskLab2] Nie można załadować pakietu {bundle_path}: {exc}",
+                file=sys.stderr,
+            )
+
+            # Jawny override jest wiążący. Nie przechodzimy wtedy
+            # automatycznie do innego pakietu.
+            if override:
+                return None
+
+            if index + 1 < len(candidates):
+                print(
+                    "[Kitty-DiskLab2] Próba użycia pakietu zapasowego.",
+                    file=sys.stderr,
+                )
+
+    return None
 
 
 def build_disk_report(dev: str, snap: dict | None = None) -> dict:
@@ -166,6 +237,8 @@ def main() -> int:
         from cli import main as cli_main
         return cli_main(sys.argv[1:])
     app = QApplication(sys.argv)
+    bridge_profile_service = _load_bridge_profile_service()
+
     qss_path = Path(__file__).parent / "ui" / "theme.qss"
     if qss_path.exists():
         app.setStyleSheet(qss_path.read_text(encoding="utf-8"))
@@ -256,6 +329,7 @@ def main() -> int:
         on_start_scan_for_device=start_scan_for_device,
         on_refresh_smart=refresh_smart_for_device,
         on_refresh_disks=refresh_disks_list,
+        bridge_profile_service=bridge_profile_service,
     )
     reports_dir = Path("/var/lib/kitty-disklab2/reports")
     reports_by_device: dict[str, dict[str, Any]] = {}
@@ -314,7 +388,26 @@ def main() -> int:
         report_dict: dict[str, Any] | None = None,
         snap: dict[str, Any] | None = None,
     ) -> None:
-        dlg = ScanSummaryDialog(snap or {}, lang=translator.lang, parent=window)
+        canonical_rwa = None
+        if isinstance(report_dict, dict):
+            if (
+                report_dict.get("schema_version") in (1, 2)
+                and all(
+                    isinstance(report_dict.get(key), dict)
+                    for key in ("device", "scan", "measurements", "metrics")
+                )
+            ):
+                canonical_rwa = report_dict
+            elif isinstance(report_dict.get("rwa"), dict):
+                canonical_rwa = report_dict["rwa"]
+
+        dlg = ScanSummaryDialog(
+            snap or {},
+            lang=translator.lang,
+            parent=window,
+            bridge_profile_service=bridge_profile_service,
+            rwa=canonical_rwa,
+        )
         if isinstance(report_dict, dict):
             dlg.report_data = report_dict
             dlg.txt_report.setPlainText(dlg._format_readable_report())
@@ -350,14 +443,24 @@ def main() -> int:
                 return
             snap["selected_device"] = dev
 
-            # Pełna prezentacja pozostaje osobną warstwą dokumentu.
-            presentation_dialog = ScanSummaryDialog(
-                snap, lang=translator.lang, parent=window
+            # Jeden kanoniczny rekord RWA v2 dla całego raportu.
+            rwa = snap_to_rwa_v2(
+                snap,
+                run_kat=True,
+                bridge_profile_service=bridge_profile_service,
             )
-            presentation = presentation_dialog.report_data
 
-            # Kanoniczny rekord RWA jest głównym dokumentem JSON.
-            rwa = snap_to_rwa(snap, run_kat=True)
+            # Warstwa prezentacji otrzymuje ten sam rekord, bez budowania v1.
+            presentation_dialog = ScanSummaryDialog(
+                snap,
+                lang=translator.lang,
+                parent=window,
+                bridge_profile_service=bridge_profile_service,
+                rwa=rwa,
+            )
+            presentation = dict(presentation_dialog.report_data)
+            presentation.pop("rwa", None)
+
             disk_rep = dict(rwa)
             disk_rep["presentation"] = presentation
 
