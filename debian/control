@@ -1,11 +1,11 @@
 Package: kitty-disklab2
-Version: 1.1.10-6
+Version: 1.1.10-15
 Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Kitty-DiskLab2 Maintainers <sand-clown@niebieskiekran.pl>
 Homepage: https://github.com/sand-clown/kitty-disklab2
-Depends: python3, python3-pyside6.qtcore (>= 6.8.2), python3-pyside6.qtgui (>= 6.8.2), python3-pyside6.qtwidgets (>= 6.8.2), pkexec, smartmontools, util-linux
+Depends: python3, python3-pyside6.qtcore (>= 6.8.2), python3-pyside6.qtgui (>= 6.8.2), python3-pyside6.qtwidgets (>= 6.8.2), pkexec, smartmontools, util-linux, sg3-utils, hdparm
 Description: Disk surface diagnostics and S.M.A.R.T. analyzer
  Kitty-DiskLab2 is a graphical disk diagnostic application.
  It supports surface scanning, S.M.A.R.T. inspection,

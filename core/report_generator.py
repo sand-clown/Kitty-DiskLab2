@@ -53,6 +53,326 @@ def _fmt_duration(seconds: Any) -> str:
     return f"{sec:.1f} s" if sec < 60 else f"{sec / 60:.1f} min"
 
 
+
+_BRIDGE_LOOKUP_LABELS = {
+    "MATCHED": {
+        "pl": "Dopasowano kontroler i kombinację mostek–nośnik",
+        "en": "Controller and bridge–device combination matched",
+    },
+    "CONTROLLER_IDENTITY_INCOMPLETE": {
+        "pl": "Niekompletna tożsamość kontrolera",
+        "en": "Incomplete controller identity",
+    },
+    "CONTROLLER_IDENTITY_INVALID": {
+        "pl": "Nieprawidłowa tożsamość kontrolera",
+        "en": "Invalid controller identity",
+    },
+    "CONTROLLER_PROFILE_NOT_FOUND": {
+        "pl": "Brak profilu kontrolera",
+        "en": "Controller profile not found",
+    },
+    "AMBIGUOUS_CONTROLLER_PROFILE": {
+        "pl": "Niejednoznaczny profil kontrolera",
+        "en": "Ambiguous controller profile",
+    },
+    "DEVICE_IDENTITY_INCOMPLETE": {
+        "pl": "Kontroler rozpoznano, ale tożsamość nośnika jest niekompletna",
+        "en": "Controller matched, but device identity is incomplete",
+    },
+    "DEVICE_COMBINATION_NOT_FOUND": {
+        "pl": "Brak profilu tej kombinacji mostek–nośnik",
+        "en": "Bridge–device combination profile not found",
+    },
+    "AMBIGUOUS_DEVICE_COMBINATION": {
+        "pl": "Niejednoznaczna kombinacja mostek–nośnik",
+        "en": "Ambiguous bridge–device combination",
+    },
+}
+
+_BRIDGE_STATUS_LABELS = {
+    "pl": {
+        "ACCEPTED": "ACCEPTED — komenda przyjęta przez testowaną ścieżkę",
+        "SUPPORTED": "SUPPORTED — obsługa potwierdzona",
+        "UNSUPPORTED": "UNSUPPORTED — brak obsługi potwierdzony",
+        "NOT_DECLARED": "NOT_DECLARED — funkcja nie została zadeklarowana",
+        "NOT_TESTED": "NOT_TESTED — nie testowano",
+        "NOT_ATTEMPTED": "NOT_ATTEMPTED — nie podjęto próby",
+        "INCOMPLETE": "INCOMPLETE — niekompletne dane",
+        "INCONCLUSIVE": "INCONCLUSIVE — wynik nierozstrzygający",
+        "INCONSISTENT": "INCONSISTENT — niespójne wyniki",
+        "SEMANTICS_UNVERIFIED": "SEMANTICS_UNVERIFIED — niezweryfikowana semantyka",
+        "MIXED_EVIDENCE": "MIXED_EVIDENCE — mieszane dowody",
+        "UNKNOWN": "UNKNOWN — nieznany",
+    },
+    "en": {
+        "ACCEPTED": "ACCEPTED — command accepted by the tested path",
+        "SUPPORTED": "SUPPORTED — support confirmed",
+        "UNSUPPORTED": "UNSUPPORTED — lack of support confirmed",
+        "NOT_DECLARED": "NOT_DECLARED — capability not declared",
+        "NOT_TESTED": "NOT_TESTED — not tested",
+        "NOT_ATTEMPTED": "NOT_ATTEMPTED — not attempted",
+        "INCOMPLETE": "INCOMPLETE — incomplete data",
+        "INCONCLUSIVE": "INCONCLUSIVE — inconclusive result",
+        "INCONSISTENT": "INCONSISTENT — inconsistent results",
+        "SEMANTICS_UNVERIFIED": "SEMANTICS_UNVERIFIED — semantics unverified",
+        "MIXED_EVIDENCE": "MIXED_EVIDENCE — mixed evidence",
+        "UNKNOWN": "UNKNOWN — unknown",
+    },
+}
+
+_BRIDGE_CAPABILITY_LABELS = {
+    "smart": "S.M.A.R.T.",
+    "trim": "ATA DSM TRIM",
+    "ata_dsm_trim": "ATA DSM TRIM",
+    "unmap": "SCSI UNMAP",
+    "scsi_unmap": "SCSI UNMAP",
+    "geometry": "Geometria / geometry",
+    "device_geometry": "Geometria / geometry",
+    "functional_write_read": "Zapis i odczyt / functional write-read",
+    "write_read": "Zapis i odczyt / write-read",
+}
+
+
+def _bridge_clean(value: Any, default: str = "-") -> str:
+    if value is None:
+        return default
+    text = " ".join(str(value).replace("|", r"\|").split())
+    return text if text else default
+
+
+def _bridge_status_text(status: Any, lang_key: str) -> str:
+    key = str(status or "UNKNOWN").upper()
+    return _BRIDGE_STATUS_LABELS[lang_key].get(
+        key, key.replace("_", " ")
+    )
+
+
+def _bridge_profile_section(
+    bridge: Any,
+    *,
+    is_pl: bool,
+    report_mode: str,
+    device_model: Any = None,
+) -> str:
+    """Renderuje zapisany kontekst mostka USB–SATA bez ponownej analizy."""
+    if not isinstance(bridge, dict) or not bridge:
+        return ""
+
+    lang = "pl" if is_pl else "en"
+    title = "## Kontroler USB–SATA" if is_pl else "## USB–SATA Controller"
+
+    observed = bridge.get("controller_identity_observed")
+    observed = observed if isinstance(observed, dict) else {}
+
+    controller_profile = bridge.get("controller_profile")
+    controller_profile = (
+        controller_profile if isinstance(controller_profile, dict) else {}
+    )
+
+    profile_identity = controller_profile.get("controller_identity")
+    profile_identity = (
+        profile_identity if isinstance(profile_identity, dict) else {}
+    )
+
+    device_identity = bridge.get("attached_device_identity_observed")
+    device_identity = (
+        device_identity if isinstance(device_identity, dict) else {}
+    )
+
+    lines = [title]
+
+    lookup_status = str(bridge.get("lookup_status") or "UNKNOWN").upper()
+    lookup_label = _BRIDGE_LOOKUP_LABELS.get(lookup_status, {}).get(
+        lang, lookup_status.replace("_", " ")
+    )
+    lines.append(
+        f"- **{'Dopasowanie' if is_pl else 'Profile match'}:** "
+        f"{lookup_label} (`{lookup_status}`)"
+    )
+
+    manufacturer = observed.get("manufacturer") or profile_identity.get("manufacturer")
+    product = observed.get("product") or profile_identity.get("product")
+    controller_name = " ".join(
+        str(value).strip()
+        for value in (manufacturer, product)
+        if value is not None and str(value).strip()
+    )
+
+    if controller_name:
+        label = "Kontroler" if is_pl else "Controller"
+        lines.append(f"- **{label}:** {_bridge_clean(controller_name)}")
+
+    vid = observed.get("vid") or profile_identity.get("vid")
+    pid = observed.get("pid") or profile_identity.get("pid")
+    if vid or pid:
+        label = "USB VID:PID" if is_pl else "USB VID:PID"
+        lines.append(
+            f"- **{label}:** "
+            f"`{_bridge_clean(vid, '?')}:{_bridge_clean(pid, '?')}`"
+        )
+
+    bcd = observed.get("bcd_device") or profile_identity.get("bcd_device")
+    if bcd:
+        label = "Rewizja BCD" if is_pl else "BCD revision"
+        lines.append(f"- **{label}:** `{_bridge_clean(bcd)}`")
+
+    speed = observed.get("speed_mbps")
+    if speed is not None:
+        label = "Szybkość łącza USB" if is_pl else "USB link speed"
+        lines.append(
+            f"- **{label}:** {_bridge_clean(speed)} Mbps"
+        )
+
+    driver = observed.get("driver")
+    if driver:
+        label = "Sterownik USB" if is_pl else "USB driver"
+        lines.append(f"- **{label}:** `{_bridge_clean(driver)}`")
+
+    match = bridge.get("match")
+    match = match if isinstance(match, dict) else {}
+    match_quality = match.get("match_quality")
+    if match_quality:
+        label = "Jakość dopasowania" if is_pl else "Match quality"
+        lines.append(f"- **{label}:** `{_bridge_clean(match_quality)}`")
+
+    profile_key = controller_profile.get("profile_key")
+    if profile_key and report_mode == "advanced":
+        label = "Klucz profilu" if is_pl else "Profile key"
+        lines.append(f"- **{label}:** `{_bridge_clean(profile_key)}`")
+
+    model = device_identity.get("model") or device_model
+    media_type = None
+    combination = bridge.get("device_combination")
+    if isinstance(combination, dict):
+        media_type = combination.get("media_type")
+        combo_identity = combination.get("device_identity")
+        if not model and isinstance(combo_identity, dict):
+            model = combo_identity.get("model")
+
+    if model:
+        label = "Badany nośnik" if is_pl else "Attached device"
+        value = _bridge_clean(model)
+        if media_type:
+            value += f" ({_bridge_clean(media_type)})"
+        lines.append(f"- **{label}:** {value}")
+
+    capabilities = bridge.get("capabilities")
+    capabilities = capabilities if isinstance(capabilities, dict) else {}
+
+    if capabilities:
+        heading = (
+            "### Ocena możliwości testowanej kombinacji"
+            if is_pl
+            else "### Tested bridge–device capabilities"
+        )
+        lines.extend([
+            "",
+            heading,
+            "| Funkcja / Capability | Status |",
+            "|---|---|",
+        ])
+
+        for name, result in sorted(capabilities.items(), key=lambda item: str(item[0])):
+            if not isinstance(result, dict):
+                continue
+
+            key = str(name).lower()
+            capability_label = _BRIDGE_CAPABILITY_LABELS.get(
+                key, str(name).replace("_", " ")
+            )
+            status_text = _bridge_status_text(result.get("status"), lang)
+            lines.append(
+                f"| {_bridge_clean(capability_label)} | "
+                f"{_bridge_clean(status_text)} |"
+            )
+
+            note = result.get("note")
+            if note:
+                note_label = "Uwagi" if is_pl else "Note"
+                lines.append(
+                    f"\n  - **{note_label} ({_bridge_clean(capability_label)}):** "
+                    f"{_bridge_clean(note)}"
+                )
+
+            if report_mode == "advanced":
+                scope = result.get("scope")
+                basis = result.get("basis")
+                refs = result.get("evidence_refs")
+                details = []
+                if scope:
+                    details.append(f"scope={_bridge_clean(scope)}")
+                if basis:
+                    details.append(f"basis={_bridge_clean(basis)}")
+                if refs:
+                    details.append(
+                        "evidence_refs=" + _bridge_clean(", ".join(map(str, refs)))
+                    )
+                if details:
+                    lines.append("  - " + "; ".join(details))
+
+    else:
+        message = (
+            "Nie oceniono możliwości tej kombinacji mostek–nośnik. "
+            "Brak dopasowania nie oznacza braku obsługi funkcji."
+            if is_pl
+            else
+            "Capabilities of this bridge–device combination were not assessed. "
+            "A missing profile does not mean that a capability is unsupported."
+        )
+        lines.extend(["", f"> {message}"])
+
+    limitations = bridge.get("limitations")
+    if isinstance(limitations, list) and limitations:
+        heading = "### Ograniczenia profilu" if is_pl else "### Profile limitations"
+        lines.extend(["", heading])
+        for item in limitations:
+            if isinstance(item, dict):
+                message = item.get("message") or item.get("code")
+                status = item.get("status")
+                if status:
+                    message = f"{message} [{status}]"
+            else:
+                message = item
+            if message:
+                lines.append(f"- {_bridge_clean(message)}")
+
+    warnings = bridge.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        heading = "### Uwagi" if is_pl else "### Warnings"
+        lines.extend(["", heading])
+        for warning in warnings:
+            if warning:
+                lines.append(f"- {_bridge_clean(warning)}")
+
+    recommendations = bridge.get("recommendations")
+    if isinstance(recommendations, list) and recommendations:
+        heading = (
+            "### Zalecane dalsze testy"
+            if is_pl
+            else "### Recommended next tests"
+        )
+        lines.extend(["", heading])
+        for recommendation in recommendations:
+            if isinstance(recommendation, dict):
+                recommendation = (
+                    recommendation.get("message")
+                    or recommendation.get("title")
+                    or recommendation.get("description")
+                )
+            if recommendation:
+                lines.append(f"- {_bridge_clean(recommendation)}")
+
+    if report_mode == "advanced":
+        bundle = bridge.get("bundle")
+        if isinstance(bundle, dict):
+            bundle_version = bundle.get("format_version")
+            if bundle_version:
+                label = "Wersja pakietu profili" if is_pl else "Profile bundle version"
+                lines.extend(["", f"- **{label}:** `{_bridge_clean(bundle_version)}`"])
+
+    return "\n".join(lines)
+
+
 class ReportGenerator:
     """Formatuje rekord RWA do raportu bez przeliczania metryk bazowych."""
 
@@ -165,6 +485,16 @@ class ReportGenerator:
             table = "| Parameter | Value |\n" + sep + "\n".join(summary_rows)
 
         markdown = f"{header}\n\n{table}\n\n{kat_block}{adv_block}\n"
+
+        bridge_profile = device.get("bridge_profile")
+        bridge_block = _bridge_profile_section(
+            bridge_profile,
+            is_pl=is_pl,
+            report_mode=report_mode,
+            device_model=device.get("model"),
+        )
+        if bridge_block:
+            markdown = markdown.rstrip() + "\n\n" + bridge_block + "\n"
 
         return {
             "language": lang_key,

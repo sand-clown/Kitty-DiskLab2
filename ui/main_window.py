@@ -1,6 +1,7 @@
 from PySide6.QtWidgets import QMessageBox, QPushButton
 from calibration_worker import RecalibrateWorker
 from collections.abc import Callable
+from typing import Any
 import time
 
 from PySide6.QtCore import QTimer
@@ -27,6 +28,7 @@ from ui.tab_chart import ChartTab
 from ui.tab_disks import DisksTab
 from ui.tab_grid import GridTab
 from ui.tab_smart import SmartTab
+from ui.tab_bridge import BridgeTab
 
 
 class MainWindow(QMainWindow):
@@ -40,6 +42,7 @@ class MainWindow(QMainWindow):
         on_refresh_smart: Callable[[str], None] | None = None,
         on_open_summary: Callable[[str], None] | None = None,
         on_refresh_disks: Callable[[], None] | None = None,
+        bridge_profile_service: Any | None = None,
     ) -> None:
         super().__init__()
         self.store = store
@@ -49,6 +52,7 @@ class MainWindow(QMainWindow):
         self.on_start_scan_for_device_cb = on_start_scan_for_device
         self.on_refresh_smart_cb = on_refresh_smart
         self.on_refresh_disks_cb = on_refresh_disks
+        self.bridge_profile_service = bridge_profile_service
         self._disk_poll_ticks = 0
         self._last_revision = -1
         self._last_chart_render_time = 0.0
@@ -123,11 +127,17 @@ class MainWindow(QMainWindow):
         self.tab_chart = ChartTab(tr=self.tr)
         self.tab_smart = SmartTab(tr=self.tr)
         self.tab_grid = GridTab(tr=self.tr)
+        self.tab_bridge = BridgeTab(
+            tr=self.tr,
+            bridge_profile_service=self.bridge_profile_service,
+            snapshot_provider=self.store.snapshot_for_ui,
+        )
 
         self.tabs.addTab(self.tab_disks, "")
         self.tabs.addTab(self.tab_chart, "")
         self.tabs.addTab(self.tab_smart, "")
         self.tabs.addTab(self.tab_grid, "")
+        self.tabs.addTab(self.tab_bridge, "")
         self.tabs.currentChanged.connect(lambda _i: self._refresh(force=True))
         main_layout.addWidget(self.tabs)
 
@@ -289,6 +299,10 @@ class MainWindow(QMainWindow):
         self.tabs.setTabText(1, self.tr.t("tab_chart"))
         self.tabs.setTabText(2, self.tr.t("tab_smart"))
         self.tabs.setTabText(3, self.tr.t("tab_grid"))
+        self.tabs.setTabText(
+            4,
+            "USB–SATA" if self.tr.lang == "pl" else "USB–SATA",
+        )
 
     def _show_block_size_help(self) -> None:
         if getattr(self.tr, "lang", "pl") == "pl":
@@ -493,6 +507,8 @@ class MainWindow(QMainWindow):
             self.tab_smart.render(snap)
         elif current is self.tab_grid:
             self.tab_grid.render(snap)
+        elif current is self.tab_bridge:
+            self.tab_bridge.render(snap)
 
     def _resolve_recalibrate_target_layout(self):
         from PySide6.QtWidgets import QLayout, QTabWidget, QWidget

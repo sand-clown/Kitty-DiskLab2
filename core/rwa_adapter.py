@@ -5,6 +5,7 @@ from dataclasses import fields, is_dataclass
 
 from .kat_analyzer import analyze_kat
 from .rwa_record import build_rwa, set_analysis_result
+from .bridge_profile_service import attach_bridge_profile_to_rwa
 
 
 
@@ -97,7 +98,86 @@ def _normalize_samples(samples: list[Any]) -> list[dict[str, Any]]:
 
 
 
-def snap_to_rwa(snap: dict[str, Any] | None, *, run_kat: bool = True) -> dict[str, Any]:
+def _attach_bridge_profile_if_enabled(
+    rwa: dict[str, Any],
+    service: Any | None,
+    *,
+    device_identity: dict[str, Any] | None = None,
+    include_evidence: bool = False,
+) -> dict[str, Any]:
+    """Dołącza profil mostka, jeśli wywołujący jawnie przekazał serwis.
+
+    Brak profilu nie jest interpretowany jako brak obsługi funkcji.
+    Istniejący kontekst bridge_profile pozostaje niezmieniony.
+    """
+    if service is None:
+        return rwa
+
+    device = rwa.get("device")
+    if not isinstance(device, dict):
+        return rwa
+
+    # Nie zastępujemy kontekstu zapisanego podczas wcześniejszej analizy.
+    if "bridge_profile" in device:
+        return rwa
+
+    if device_identity is None:
+        measurements = rwa.get("measurements")
+        smart = (
+            measurements.get("smart")
+            if isinstance(measurements, dict)
+            and isinstance(measurements.get("smart"), dict)
+            else {}
+        )
+        device_identity = {
+            "model": device.get("model") or smart.get("model"),
+            "serial": device.get("serial") or smart.get("serial"),
+            "firmware": (
+                device.get("firmware")
+                or smart.get("firmware")
+                or smart.get("firmware_version")
+            ),
+        }
+
+    device_path = str(device.get("path") or "")
+
+    try:
+        if device_path:
+            resolution = service.resolve_for_device_path(
+                device_path,
+                device_identity=device_identity,
+                include_evidence=include_evidence,
+            )
+        else:
+            resolution = service.resolve(
+                controller_identity={},
+                device_identity=device_identity,
+                include_evidence=include_evidence,
+            )
+    except (OSError, ValueError):
+        # Np. urządzenie nie jest USB albo sysfs nie udostępnia jego
+        # tożsamości. Zachowujemy jawny status niekompletnego dopasowania.
+        resolution = service.resolve(
+            controller_identity={},
+            device_identity=device_identity,
+            include_evidence=include_evidence,
+        )
+
+    return attach_bridge_profile_to_rwa(
+        rwa,
+        resolution,
+        include_evidence=include_evidence,
+    )
+
+
+
+def snap_to_rwa(
+    snap: dict[str, Any] | None,
+    *,
+    run_kat: bool = True,
+    bridge_profile_service: Any | None = None,
+    include_bridge_evidence: bool = False,
+) -> dict[str, Any]:
     s = snap if isinstance(snap, dict) else {}
 
     # Schema v1: RWA from previous run
@@ -111,6 +191,13 @@ def snap_to_rwa(snap: dict[str, Any] | None, *, run_kat: bool = True) -> dict[st
             "errors": list((s.get("measurements") or {}).get("errors") or []),
         }
         rwa["analyses"] = dict(s.get("analyses") or {})
+
+        rwa = _attach_bridge_profile_if_enabled(
+            rwa,
+            bridge_profile_service,
+            include_evidence=include_bridge_evidence,
+        )
+
         if run_kat and "kat" not in rwa["analyses"]:
             set_analysis_result(rwa, "kat", analyze_kat(rwa))
         return rwa
@@ -195,6 +282,24 @@ def snap_to_rwa(snap: dict[str, Any] | None, *, run_kat: bool = True) -> dict[st
         measurements=measurements,
         analyses=existing_analyses,
         meta=meta,
+    )
+
+    bridge_device_identity = {
+        "model": model or None,
+        "serial": serial,
+        "firmware": (
+            s.get("firmware")
+            or s.get("firmware_version")
+            or disk.get("firmware")
+            or smart.get("firmware")
+            or smart.get("firmware_version")
+        ),
+    }
+    rwa = _attach_bridge_profile_if_enabled(
+        rwa,
+        bridge_profile_service,
+        device_identity=bridge_device_identity,
+        include_evidence=include_bridge_evidence,
     )
 
     if run_kat and "kat" not in rwa["analyses"]:
